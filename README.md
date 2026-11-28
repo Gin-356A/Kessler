@@ -49,6 +49,9 @@ uvicorn app.main:app --reload
 | GET | `/api/orbits/positions` | Estimated GCRS & WGS84 positions (`?category=&limit=&at=`) |
 | GET | `/api/orbits/{norad_id}/position` | Single satellite position & velocity (`?at=`) |
 | GET | `/api/orbits/{norad_id}/trajectory` | Future SGP4 trajectory (`?duration_hours=24&step_seconds=60`) |
+| GET | `/api/collisions/screen` | Conjunction screening (`?mode=&horizon_hours=&coarse_step_seconds=&threshold_km=`) |
+| GET | `/api/collisions/satellite/{norad_id}` | Screen a single satellite against eligible objects |
+| GET | `/api/collisions/summary` | Most recent completed collision screening summary |
 
 ## Running Tests
 
@@ -67,7 +70,8 @@ python -m pytest tests/test_orbits.py -v -m live -s
 - **API Behavior**: `/api/orbits/*` endpoints return GCRS Cartesian positions (`km`), GCRS velocities (`km/s`), and WGS84 geodetic coordinates (`latitude_deg`, `longitude_deg`, `altitude_km`). Returns `404` when an object is confirmed untracked, `422` for invalid parameters or known-object propagation failures, and `503` when incomplete/unavailable provider data prevents lookup or propagation.
 - **Orbital Element Age**: `orbital_epoch` (explicit UTC), `retrieved_at`, and `calculation_timestamp_utc` remain distinct. Elements older than `ORBIT_EPOCH_AGE_WARNING_DAYS` (default `7` days, a development heuristic) at either end of a prediction window emit accuracy warnings.
 - **Batch Propagation & Memory Budget**: `orbit_service.propagate_batch()` returns `(N, T, 3)` GCRS position/velocity arrays, `(N, T)` boolean validity masks, and aligned per-object reliability metadata. `ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES` (`500,000`) bounds single-batch memory. Because 593 objects × 1,441 timestamps (24h @ 60s) = `854,513` samples exceeds `500,000`, Step 3 should slice the 24-hour window into bounded time windows (`<= 500,000 / N` timestamps per batch) with a small overlapping boundary window (e.g. `1–2` steps) so every object pair shares identical timestamps and no boundary encounter is missed.
-- **Scientific Disclaimer**: Kessler uses public CelesTrak GP elements and SGP4 propagation for preliminary screening and hackathon demonstrations. It is **not** an operationally certified collision-avoidance system.
+- **Scientific Disclaimer**: Kessler uses public CelesTrak GP elements and SGP4 propagation for preliminary screening and hackathon demonstrations. It is **not** an operationally certified collision-avoidance system. A separation below the reporting threshold (default `15 km`) is a predicted close approach, not a confirmed physical collision or collision probability.
+- **Collision Screening (Step 3)**: `/api/collisions/*` screens canonical object pairs (`satellites_vs_debris` default, `satellites_vs_satellites`, `single_vs_all`, `all_pairs`) over a coarse UTC grid (default `24h @ 60s`), using incremental memory-budgeted time windows (`COLLISION_MAX_TEMP_MEMORY_MB=256.0`), interval-wide Taylor radial-envelope shell filtering, hierarchical swept-AABB spatial broad-phase, heuristic orbital tidal-gradient/acceleration bounds (`r >= 6371 km`, `MU = 398600.4418 km^3/s^2`, `+0.002 km/s^2` J2/drag allowance, disabled outside the orbital domain), batched wave adaptive subdivision with `r · v` derivative root bracketing, screening-local object-time state reuse, and batched Golden-Section TCA refinement (`<= 0.005s` target tolerance). Concurrent equivalent requests are deduplicated via atomic single-flight slot ownership, and completed results are cached using an O(1) dataset-token fast path by scoped dataset SHA-256 identity and screening parameters. Note: broad-phase acceleration and radial-envelope bounds under SGP4 drag/J2 perturbations are heuristic rather than mathematically guaranteed across all physical conjunctions.
 
 ## Project Structure
 

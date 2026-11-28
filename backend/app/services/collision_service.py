@@ -1,0 +1,2321 @@
+import hashlib
+import math
+import threading
+import time
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from app.config import (
+    COLLISION_DEFAULT_HORIZON_HOURS,
+    COLLISION_DEFAULT_LIMIT,
+    COLLISION_DEFAULT_STEP_SECONDS,
+    COLLISION_DEFAULT_THRESHOLD_KM,
+    COLLISION_MAX_CANDIDATE_INTERVALS,
+    COLLISION_MAX_COARSE_PAIR_INTERVALS,
+    COLLISION_MAX_CONCURRENT_SCREENINGS,
+    COLLISION_MAX_HORIZON_HOURS,
+    COLLISION_MAX_LIMIT,
+    COLLISION_MAX_OBJECTS,
+    COLLISION_MAX_PAIRS,
+    COLLISION_MAX_QUEUED_SCREENINGS,
+    COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING,
+    COLLISION_MAX_STEP_SECONDS,
+    COLLISION_MAX_STORED_EVENTS,
+    COLLISION_MAX_SUBDIVISION_DEPTH,
+    COLLISION_MAX_TEMP_MEMORY_MB,
+    COLLISION_MAX_THRESHOLD_KM,
+    COLLISION_MIN_STEP_SECONDS,
+    COLLISION_MIN_SUBDIVISION_INTERVAL_SECONDS,
+    COLLISION_MIN_THRESHOLD_KM,
+    COLLISION_PAIR_BATCH_SIZE,
+    COLLISION_QUEUE_TIMEOUT_SECONDS,
+    COLLISION_REFINE_TOLERANCE_SECONDS,
+    COLLISION_RESULT_CACHE_MAX_SIZE,
+    COLLISION_RESULT_CACHE_TTL_SECONDS,
+    COLLISION_SCREENING_TIMEOUT_SECONDS,
+    COLLISION_TIME_BUCKET_SECONDS,
+    ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES,
+)
+from app.models.collision import (
+    CollisionScreenResponse,
+    ConjunctionEvent,
+    ConjunctionObjectState,
+    LatestCollisionSummaryResponse,
+    ScreeningCompleteness,
+    ScreeningMode,
+    ScreeningSummary,
+)
+from app.models.orbit import CartesianPosition, CartesianVelocity
+from app.models.satellite import DataFreshness, DataSourceStatus, SatelliteCategory, SatelliteRecord
+from app.services import orbit_service, satellite_service
+from app.services.orbit_service import (
+    InvalidParametersError,
+    ProviderUnavailableError,
+    SatelliteNotFoundError,
+)
+
+
+class ScreeningOverloadError(RuntimeError):
+    pass
+
+
+class _InflightSlot:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: Optional[Tuple[ScreeningSummary, List[ConjunctionEvent], bool]] = None
+        self.error: Optional[BaseException] = None
+
+
+ALGORITHM_VERSION = "3.2.0"
+GOLDEN_RATIO = (math.sqrt(5.0) - 1.0) / 2.0
+THRESHOLD_BOUNDARY_EPSILON_KM = 1e-9
+MU_EARTH_KM3_S2 = 398600.4418
+R_EARTH_MIN_KM = 6371.0
+ORBITAL_PERTURBATION_ALLOWANCE_KM_S2 = 0.002
+MAX_STATE_CACHE_ENTRIES = 200000
+
+StateEvaluator = Callable[
+    [int, Sequence[datetime]],
+    Tuple[np.ndarray, np.ndarray, np.ndarray],
+]
+
+_executor_lock = threading.Lock()
+_executor: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(
+    max_workers=COLLISION_MAX_CONCURRENT_SCREENINGS,
+    thread_name_prefix="kessler-collision",
+)
+_capacity_semaphore = threading.BoundedSemaphore(
+    COLLISION_MAX_CONCURRENT_SCREENINGS + COLLISION_MAX_QUEUED_SCREENINGS
+)
+_cache_lock = threading.RLock()
+_cache_generation: int = 0
+_result_cache: "OrderedDict[str, Tuple[float, ScreeningSummary, List[ConjunctionEvent], bool]]" = OrderedDict()
+_fast_cache_key_map: "OrderedDict[Tuple[Any, ...], str]" = OrderedDict()
+_inflight_futures: Dict[str, _InflightSlot] = {}
+_latest_completed_summary: Optional[ScreeningSummary] = None
+_latest_completed_dataset_id: Optional[str] = None
+_latest_completed_scope: Optional[Tuple[ScreeningMode, Optional[int], Optional[str]]] = None
+_shutdown_flag = threading.Event()
+
+
+def ensure_collision_executor() -> ThreadPoolExecutor:
+    global _executor, _capacity_semaphore
+    with _executor_lock:
+        _shutdown_flag.clear()
+        if _executor is None:
+            _executor = ThreadPoolExecutor(
+                max_workers=COLLISION_MAX_CONCURRENT_SCREENINGS,
+                thread_name_prefix="kessler-collision",
+            )
+            _capacity_semaphore = threading.BoundedSemaphore(
+                COLLISION_MAX_CONCURRENT_SCREENINGS + COLLISION_MAX_QUEUED_SCREENINGS
+            )
+        return _executor
+
+
+def _get_active_executor() -> ThreadPoolExecutor:
+    with _executor_lock:
+        if _shutdown_flag.is_set() or _executor is None:
+            raise ScreeningOverloadError("Collision screening is shutting down.")
+        return _executor
+
+
+def clear_collision_cache() -> None:
+    global _cache_generation, _latest_completed_summary, _latest_completed_dataset_id, _latest_completed_scope
+    with _cache_lock:
+        _cache_generation += 1
+        _result_cache.clear()
+        _fast_cache_key_map.clear()
+        _latest_completed_summary = None
+        _latest_completed_dataset_id = None
+        _latest_completed_scope = None
+
+
+def shutdown_collision_executor() -> None:
+    global _executor
+    _shutdown_flag.set()
+    with _executor_lock:
+        ex = _executor
+        _executor = None
+        if ex is not None:
+            ex.shutdown(wait=True, cancel_futures=False)
+
+
+def _compute_dataset_id(records: Sequence[SatelliteRecord]) -> str:
+    hasher = hashlib.sha256()
+    for rec in sorted(records, key=lambda r: (r.norad_cat_id, r.category.value)):
+        omm_items = tuple(sorted((str(k), str(v)) for k, v in rec.raw_omm.items()))
+        line = (
+            f"{rec.norad_cat_id}|{rec.category.value}|{rec.epoch or ''}|"
+            f"{rec.retrieved_at.astimezone(timezone.utc).isoformat()}|"
+            f"{rec.freshness.value}|{omm_items}\n"
+        )
+        hasher.update(line.encode("utf-8"))
+    return hasher.hexdigest()[:16]
+
+
+def _resolve_reference_and_start_time(
+    start_time: Optional[datetime],
+) -> Tuple[datetime, datetime, str, bool]:
+    demo_ref = orbit_service.KESSLER_DEMO_REFERENCE_TIME
+    if start_time is not None:
+        explicit_utc = orbit_service.normalize_utc_timestamp(start_time)
+        eval_ref = demo_ref if demo_ref is not None else explicit_utc
+        mode = "fixed_demo" if demo_ref is not None else "explicit"
+        return explicit_utc, eval_ref, mode, False
+
+    if demo_ref is not None:
+        return demo_ref, demo_ref, "fixed_demo", True
+
+    now_utc = datetime.now(timezone.utc)
+    bucket_sec = COLLISION_TIME_BUCKET_SECONDS
+    epoch_sec = int(now_utc.timestamp())
+    bucketed_sec = (epoch_sec // bucket_sec) * bucket_sec
+    bucketed_utc = datetime.fromtimestamp(bucketed_sec, tz=timezone.utc)
+    return bucketed_utc, now_utc, "realtime", True
+
+
+def _validate_screening_params(
+    mode: ScreeningMode,
+    horizon_hours: float,
+    step_seconds: int,
+    threshold_km: float,
+    limit: int,
+    target_norad_id: Optional[int],
+    category_filter: Optional[str],
+) -> Optional[str]:
+    if not math.isfinite(horizon_hours) or horizon_hours <= 0 or horizon_hours > COLLISION_MAX_HORIZON_HOURS:
+        raise InvalidParametersError(
+            f"horizon_hours must be finite, > 0, and <= {COLLISION_MAX_HORIZON_HOURS}."
+        )
+    if step_seconds < COLLISION_MIN_STEP_SECONDS or step_seconds > COLLISION_MAX_STEP_SECONDS:
+        raise InvalidParametersError(
+            f"step_seconds must be between {COLLISION_MIN_STEP_SECONDS} and {COLLISION_MAX_STEP_SECONDS}."
+        )
+    if not math.isfinite(threshold_km) or threshold_km < COLLISION_MIN_THRESHOLD_KM or threshold_km > COLLISION_MAX_THRESHOLD_KM:
+        raise InvalidParametersError(
+            f"threshold_km must be finite and between {COLLISION_MIN_THRESHOLD_KM} and {COLLISION_MAX_THRESHOLD_KM}."
+        )
+    if limit < 1 or limit > COLLISION_MAX_LIMIT:
+        raise InvalidParametersError(
+            f"limit must be between 1 and {COLLISION_MAX_LIMIT}."
+        )
+    if target_norad_id is not None and target_norad_id <= 0:
+        raise InvalidParametersError("target_norad_id must be a positive integer.")
+
+    norm_cat: Optional[str] = None
+    if category_filter is not None:
+        norm_cat = category_filter.strip().lower()
+        if norm_cat not in {"iss", "starlink", "debris"}:
+            raise InvalidParametersError(
+                f"Unknown category '{category_filter}'. Valid values: iss, starlink, debris."
+            )
+
+    if mode == ScreeningMode.SINGLE_VS_ALL and target_norad_id is None:
+        raise InvalidParametersError("single_vs_all mode requires target_norad_id.")
+    if mode != ScreeningMode.SINGLE_VS_ALL and target_norad_id is not None:
+        raise InvalidParametersError(
+            f"target_norad_id is only supported with single_vs_all mode, not {mode.value}."
+        )
+    if mode == ScreeningMode.SATELLITES_VS_DEBRIS and norm_cat == "debris":
+        raise InvalidParametersError(
+            "category='debris' is incompatible with satellites_vs_debris mode."
+        )
+    if mode == ScreeningMode.SATELLITES_VS_SATELLITES and norm_cat == "debris":
+        raise InvalidParametersError(
+            "category='debris' is incompatible with satellites_vs_satellites mode."
+        )
+    return norm_cat
+
+
+def _select_objects_and_pairs(
+    mode: ScreeningMode,
+    records_by_cat: Dict[SatelliteCategory, List[SatelliteRecord]],
+    warnings_by_cat: Dict[SatelliteCategory, List[str]],
+    origins_by_cat: Dict[SatelliteCategory, DataSourceStatus],
+    target_norad_id: Optional[int],
+    category_filter: Optional[str],
+) -> Tuple[
+    List[SatelliteRecord],
+    List[Tuple[int, int]],
+    int,
+    int,
+    List[str],
+    DataSourceStatus,
+    bool,
+]:
+    iss_recs = records_by_cat.get(SatelliteCategory.ISS, [])
+    starlink_recs = records_by_cat.get(SatelliteCategory.STARLINK, [])
+    debris_recs = records_by_cat.get(SatelliteCategory.DEBRIS, [])
+
+    all_available_by_id: Dict[int, SatelliteRecord] = {}
+    for rec in iss_recs + starlink_recs + debris_recs:
+        if rec.norad_cat_id not in all_available_by_id:
+            all_available_by_id[rec.norad_cat_id] = rec
+    available_count = len(all_available_by_id)
+
+    warnings: List[str] = []
+    if mode == ScreeningMode.SATELLITES_VS_DEBRIS:
+        if category_filter == "iss":
+            required_cats = [SatelliteCategory.ISS, SatelliteCategory.DEBRIS]
+        elif category_filter == "starlink":
+            required_cats = [SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS]
+        else:
+            required_cats = [SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS]
+    elif mode == ScreeningMode.SATELLITES_VS_SATELLITES:
+        if category_filter == "iss":
+            required_cats = [SatelliteCategory.ISS]
+        elif category_filter == "starlink":
+            required_cats = [SatelliteCategory.STARLINK]
+        else:
+            required_cats = [SatelliteCategory.ISS, SatelliteCategory.STARLINK]
+    else:
+        if category_filter == "iss":
+            required_cats = [SatelliteCategory.ISS]
+        elif category_filter == "starlink":
+            required_cats = [SatelliteCategory.STARLINK]
+        elif category_filter == "debris":
+            required_cats = [SatelliteCategory.DEBRIS]
+        else:
+            required_cats = [SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS]
+
+    missing_required_cat = any(not records_by_cat.get(cat) for cat in required_cats)
+
+    for cat in required_cats:
+        for w in warnings_by_cat.get(cat, []):
+            if w not in warnings:
+                warnings.append(w)
+
+    if mode == ScreeningMode.SINGLE_VS_ALL:
+        assert target_norad_id is not None
+        target_rec = all_available_by_id.get(target_norad_id)
+        if target_rec is None:
+            all_populated = all(bool(records_by_cat.get(c)) for c in SatelliteCategory)
+            if not all_populated:
+                raise ProviderUnavailableError(
+                    f"Cannot verify whether NORAD {target_norad_id} is tracked because orbital data is incomplete."
+                )
+            raise SatelliteNotFoundError(
+                f"No satellite found with NORAD catalog ID {target_norad_id}."
+            )
+        pool_recs: List[SatelliteRecord] = [target_rec]
+        for cat in required_cats:
+            for rec in records_by_cat.get(cat, []):
+                if rec.norad_cat_id != target_norad_id:
+                    pool_recs.append(rec)
+        deduped: Dict[int, SatelliteRecord] = {}
+        for r in pool_recs:
+            if r.norad_cat_id not in deduped:
+                deduped[r.norad_cat_id] = r
+        selected = sorted(deduped.values(), key=lambda r: (r.norad_cat_id, r.category.value))
+        idx_by_id = {r.norad_cat_id: i for i, r in enumerate(selected)}
+        t_idx = idx_by_id[target_norad_id]
+        pairs: List[Tuple[int, int]] = []
+        for i in range(len(selected)):
+            if i == t_idx:
+                continue
+            a, b = (t_idx, i) if selected[t_idx].norad_cat_id < selected[i].norad_cat_id else (i, t_idx)
+            pairs.append((a, b))
+    elif mode == ScreeningMode.SATELLITES_VS_DEBRIS:
+        sat_cats = (
+            [SatelliteCategory(category_filter)]
+            if category_filter in {"iss", "starlink"}
+            else [SatelliteCategory.ISS, SatelliteCategory.STARLINK]
+        )
+        sat_recs: List[SatelliteRecord] = []
+        for c in sat_cats:
+            sat_recs.extend(records_by_cat.get(c, []))
+        if not sat_recs or not debris_recs:
+            raise ProviderUnavailableError(
+                "Required satellite or debris orbital dataset is unavailable for satellites_vs_debris screening."
+            )
+        deduped = {}
+        for r in sat_recs + debris_recs:
+            if r.norad_cat_id not in deduped:
+                deduped[r.norad_cat_id] = r
+        selected = sorted(deduped.values(), key=lambda r: (r.norad_cat_id, r.category.value))
+        idx_by_id = {r.norad_cat_id: i for i, r in enumerate(selected)}
+        sat_ids = sorted({r.norad_cat_id for r in sat_recs})
+        deb_ids = sorted({r.norad_cat_id for r in debris_recs})
+        seen_pairs = set()
+        pairs = []
+        for sid in sat_ids:
+            for did in deb_ids:
+                if sid == did:
+                    continue
+                a_id, b_id = (sid, did) if sid < did else (did, sid)
+                key = (a_id, b_id)
+                if key not in seen_pairs:
+                    seen_pairs.add(key)
+                    pairs.append((idx_by_id[a_id], idx_by_id[b_id]))
+    elif mode == ScreeningMode.SATELLITES_VS_SATELLITES:
+        sat_cats = (
+            [SatelliteCategory(category_filter)]
+            if category_filter in {"iss", "starlink"}
+            else [SatelliteCategory.ISS, SatelliteCategory.STARLINK]
+        )
+        sat_recs = []
+        for c in sat_cats:
+            sat_recs.extend(records_by_cat.get(c, []))
+        if not sat_recs:
+            raise ProviderUnavailableError(
+                "Required active satellite dataset is unavailable for satellites_vs_satellites screening."
+            )
+        deduped = {}
+        for r in sat_recs:
+            if r.norad_cat_id not in deduped:
+                deduped[r.norad_cat_id] = r
+        selected = sorted(deduped.values(), key=lambda r: (r.norad_cat_id, r.category.value))
+        pairs = [(i, j) for i in range(len(selected)) for j in range(i + 1, len(selected))]
+    else:
+        pool = []
+        for c in required_cats:
+            pool.extend(records_by_cat.get(c, []))
+        if not pool:
+            raise ProviderUnavailableError(
+                "Required orbital dataset is unavailable for all_pairs screening."
+            )
+        deduped = {}
+        for r in pool:
+            if r.norad_cat_id not in deduped:
+                deduped[r.norad_cat_id] = r
+        selected = sorted(deduped.values(), key=lambda r: (r.norad_cat_id, r.category.value))
+        pairs = [(i, j) for i in range(len(selected)) for j in range(i + 1, len(selected))]
+
+    if len(selected) < 2 or not pairs:
+        if missing_required_cat:
+            raise ProviderUnavailableError(
+                "Insufficient orbital records available to form eligible pairs."
+            )
+
+    pairs.sort(key=lambda p: (selected[p[0]].norad_cat_id, selected[p[1]].norad_cat_id))
+    filtered_out = max(0, available_count - len(selected))
+
+    used_origins = [
+        origins_by_cat.get(c, DataSourceStatus.UNAVAILABLE)
+        for c in required_cats
+        if records_by_cat.get(c)
+    ]
+    data_status = DataSourceStatus.UNAVAILABLE
+    for prio in (
+        DataSourceStatus.DEMONSTRATION,
+        DataSourceStatus.STALE,
+        DataSourceStatus.PERSISTED,
+        DataSourceStatus.LIVE,
+    ):
+        if prio in used_origins:
+            data_status = prio
+            break
+
+    return selected, pairs, available_count, filtered_out, warnings, data_status, missing_required_cat
+
+
+def _compute_window_and_memory_budget(
+    num_objects: int,
+    num_pairs: int,
+    num_times: int,
+) -> Tuple[int, int]:
+    if num_objects > COLLISION_MAX_OBJECTS:
+        raise InvalidParametersError(
+            f"Selected object count ({num_objects}) exceeds COLLISION_MAX_OBJECTS ({COLLISION_MAX_OBJECTS}). "
+            f"Apply a category filter or target_norad_id."
+        )
+    if num_pairs > COLLISION_MAX_PAIRS:
+        raise InvalidParametersError(
+            f"Eligible pair count ({num_pairs}) exceeds COLLISION_MAX_PAIRS ({COLLISION_MAX_PAIRS}). "
+            f"Use satellites_vs_debris or single_vs_all mode."
+        )
+    pair_intervals = num_pairs * max(0, num_times - 1)
+    if pair_intervals > COLLISION_MAX_COARSE_PAIR_INTERVALS:
+        raise InvalidParametersError(
+            f"Coarse pair-interval workload ({pair_intervals}) exceeds limit ({COLLISION_MAX_COARSE_PAIR_INTERVALS}). "
+            f"Reduce horizon_hours or increase coarse_step_seconds."
+        )
+
+    per_screening_budget_bytes = int(
+        (COLLISION_MAX_TEMP_MEMORY_MB * 1024.0 * 1024.0) / max(1, COLLISION_MAX_CONCURRENT_SCREENINGS)
+    )
+    spatial_overhead_bytes = (num_objects * num_objects * 6) if (num_pairs > 25000 and num_objects <= 1500) else 0
+    usable_budget_bytes = max(1, per_screening_budget_bytes - spatial_overhead_bytes)
+    pair_batch = min(max(1, num_pairs), COLLISION_PAIR_BATCH_SIZE)
+    bytes_per_timestep = max(1, num_objects * 96 + pair_batch * 48)
+    max_t_mem = usable_budget_bytes // bytes_per_timestep
+    max_t_samples = ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES // max(1, num_objects)
+
+    if max_t_mem < 2:
+        min_needed_mb = (
+            (2 * (num_objects * 96 + min(max(1, num_pairs), 100) * 48) + spatial_overhead_bytes)
+            * COLLISION_MAX_CONCURRENT_SCREENINGS
+        ) / (1024.0 * 1024.0)
+        raise InvalidParametersError(
+            f"Workload exceeds temporary memory budget ({COLLISION_MAX_TEMP_MEMORY_MB:.1f} MB total, "
+            f"minimum required ~{min_needed_mb:.1f} MB). Reduce object count or increase COLLISION_MAX_TEMP_MEMORY_MB."
+        )
+
+    window_t = min(num_times, max_t_mem, max(2, max_t_samples))
+    pair_batch_fit = max(100, min(pair_batch, max(100, (usable_budget_bytes // max(2, window_t) - num_objects * 96) // 48)))
+    return max(2, window_t), min(pair_batch, pair_batch_fit)
+
+
+def _propagate_window(
+    selected: Sequence[SatelliteRecord],
+    window_times: Sequence[datetime],
+    evaluator: Optional[StateEvaluator] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[str]]:
+    num_objects = len(selected)
+    num_times = len(window_times)
+    warnings: List[str] = []
+
+    if evaluator is not None:
+        pos_km = np.full((num_objects, num_times, 3), np.nan, dtype=np.float64)
+        vel_km_s = np.full((num_objects, num_times, 3), np.nan, dtype=np.float64)
+        valid_mask = np.zeros((num_objects, num_times), dtype=bool)
+        for idx in range(num_objects):
+            p, v, m = evaluator(idx, window_times)
+            if p.shape != (num_times, 3) or v.shape != (num_times, 3) or m.shape != (num_times,):
+                raise InvalidParametersError("Custom state evaluator returned invalid array shapes.")
+            finite_mask = np.isfinite(p).all(axis=1) & np.isfinite(v).all(axis=1) & m.astype(bool)
+            pos_km[idx, finite_mask, :] = p[finite_mask]
+            vel_km_s[idx, finite_mask, :] = v[finite_mask]
+            valid_mask[idx, :] = finite_mask
+        return pos_km, vel_km_s, valid_mask, warnings
+
+    batch = orbit_service.propagate_batch(selected, window_times)
+    for w in batch.warnings:
+        msg = f"NORAD {w.norad_cat_id}: {w.reason}" if w.norad_cat_id else w.reason
+        if msg not in warnings and len(warnings) < 25:
+            warnings.append(msg)
+    return batch.positions_km, batch.velocities_km_s, batch.validity_mask, warnings
+
+
+def _broad_phase_screen_window(
+    pairs: Sequence[Tuple[int, int]],
+    pos_km: np.ndarray,
+    vel_km_s: np.ndarray,
+    valid_mask: np.ndarray,
+    dt_seconds: np.ndarray,
+    global_interval_offset: int,
+    threshold_km: float,
+    pair_batch: int,
+    existing_candidates: List[Tuple[int, int, int, bool]],
+    pairs_with_invalid: np.ndarray,
+    pairs_ever_valid: np.ndarray,
+    pairs_with_evaluated_intervals: np.ndarray,
+    evaluated_intervals_ref: List[int],
+    fully_evaluated_pairs_in_window: np.ndarray,
+    cancel_event: Optional[threading.Event] = None,
+) -> bool:
+    num_pairs = len(pairs)
+    num_intervals = len(dt_seconds)
+    num_objects = pos_km.shape[0]
+    if num_pairs == 0 or num_intervals == 0:
+        return False
+
+    pair_arr = np.asarray(pairs, dtype=np.int32)
+    r_mag_all = np.where(valid_mask, np.sqrt(np.sum(pos_km * pos_km, axis=2)), np.nan)
+    speed_all = np.where(valid_mask, np.sqrt(np.sum(vel_km_s * vel_km_s, axis=2)), np.nan)
+
+    all_valid_obj = valid_mask.all(axis=1)
+    dt_max_win = float(np.max(dt_seconds))
+    r_dot_all = np.where(
+        valid_mask & (r_mag_all > 1e-9),
+        np.sum(pos_km * vel_km_s, axis=2) / np.maximum(r_mag_all, 1e-9),
+        np.nan,
+    )
+    r_min_sampled = np.where(all_valid_obj, np.min(r_mag_all, axis=1), 0.0)
+    r_max_sampled = np.where(all_valid_obj, np.max(r_mag_all, axis=1), np.inf)
+    r_dot_max_obj = np.where(all_valid_obj, np.max(np.abs(r_dot_all), axis=1), np.inf)
+    speed_max_obj = np.where(all_valid_obj, np.max(speed_all, axis=1), np.inf)
+
+    in_orbital_obj = all_valid_obj & (r_min_sampled >= R_EARTH_MIN_KM)
+    r_ddot_max_obj = np.where(
+        in_orbital_obj,
+        (speed_max_obj ** 2) / np.maximum(r_min_sampled, R_EARTH_MIN_KM)
+        + MU_EARTH_KM3_S2 / (np.maximum(r_min_sampled, R_EARTH_MIN_KM) ** 2)
+        + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2,
+        np.inf,
+    )
+    radial_margin_obj = np.where(
+        in_orbital_obj,
+        0.5 * dt_max_win * r_dot_max_obj + 0.125 * r_ddot_max_obj * (dt_max_win ** 2),
+        np.inf,
+    )
+    r_env_min_obj = np.where(in_orbital_obj, np.maximum(0.0, r_min_sampled - radial_margin_obj), 0.0)
+    r_env_max_obj = np.where(in_orbital_obj, r_max_sampled + radial_margin_obj, np.inf)
+
+    budget_exceeded = False
+
+    if num_pairs > 25000 and num_objects <= 1500:
+        all_a = pair_arr[:, 0]
+        all_b = pair_arr[:, 1]
+        both_valid_win = all_valid_obj[all_a] & all_valid_obj[all_b]
+        pairs_ever_valid |= both_valid_win
+        both_orbital_win = (
+            in_orbital_obj[all_a]
+            & in_orbital_obj[all_b]
+            & (r_env_min_obj[all_a] >= R_EARTH_MIN_KM)
+            & (r_env_min_obj[all_b] >= R_EARTH_MIN_KM)
+        )
+        shell_disjoint = both_orbital_win & (
+            (r_env_min_obj[all_b] > r_env_max_obj[all_a] + threshold_km)
+            | (r_env_min_obj[all_a] > r_env_max_obj[all_b] + threshold_km)
+        )
+        skipped_mask = shell_disjoint
+        skipped_count = int(np.sum(skipped_mask))
+        evaluated_intervals_ref[0] += skipped_count * num_intervals
+        fully_evaluated_pairs_in_window |= skipped_mask
+        pairs_with_evaluated_intervals |= skipped_mask
+
+        active_mask = ~skipped_mask
+        active_count = num_pairs - skipped_count
+        if active_count == 0:
+            return False
+
+        pair_id_mat = np.full((num_objects, num_objects), -1, dtype=np.int32)
+        act_indices = np.where(active_mask)[0]
+        pair_id_mat[all_a[act_indices], all_b[act_indices]] = act_indices.astype(np.int32)
+        eligible_mat = pair_id_mat >= 0
+
+        ep_obj_valid = valid_mask[:, :-1] & valid_mask[:, 1:]
+        r_min_obj_raw = np.minimum(r_mag_all[:, :-1], r_mag_all[:, 1:])
+        sp_obj_max = np.maximum(speed_all[:, :-1], speed_all[:, 1:])
+        dt_row = dt_seconds[None, :]
+        r_min_obj_safe = np.maximum(
+            0.0,
+            r_min_obj_raw - 0.5 * dt_row * sp_obj_max - 0.125 * 0.025 * (dt_row ** 2),
+        )
+        orb_obj_int = ep_obj_valid & (r_min_obj_safe >= R_EARTH_MIN_KM)
+        a_obj_int = np.where(
+            orb_obj_int,
+            1.25 * (MU_EARTH_KM3_S2 / np.maximum(r_min_obj_safe, R_EARTH_MIN_KM) ** 2)
+            + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2,
+            0.0,
+        )
+        pad_obj = np.where(orb_obj_int, 0.125 * a_obj_int * (dt_row ** 2) + 0.05, 0.0)
+        lo_all = (np.minimum(pos_km[:, :-1, :], pos_km[:, 1:, :]) - pad_obj[:, :, None]).astype(np.float32)
+        hi_all = (np.maximum(pos_km[:, :-1, :], pos_km[:, 1:, :]) + pad_obj[:, :, None]).astype(np.float32)
+        unbounded_obj = ~orb_obj_int
+        thresh_f32 = np.float32(threshold_km + 1e-2)
+
+        completed_intervals = 0
+        block_size = 4
+        for b_start in range(0, num_intervals, block_size):
+            if cancel_event is not None and cancel_event.is_set():
+                budget_exceeded = True
+                break
+            b_end = min(b_start + block_size, num_intervals)
+            b_len = b_end - b_start
+            lo_blk = np.min(lo_all[:, b_start:b_end, :], axis=1)
+            hi_blk = np.max(hi_all[:, b_start:b_end, :], axis=1) + thresh_f32
+            ub_blk = np.any(unbounded_obj[:, b_start:b_end], axis=1)
+            ov_x = (lo_blk[:, 0:1] <= hi_blk[:, 0][None, :]) & (lo_blk[:, 0][None, :] <= hi_blk[:, 0:1])
+            ov_y = (lo_blk[:, 1:2] <= hi_blk[:, 1][None, :]) & (lo_blk[:, 1][None, :] <= hi_blk[:, 1:2])
+            ov_z = (lo_blk[:, 2:3] <= hi_blk[:, 2][None, :]) & (lo_blk[:, 2][None, :] <= hi_blk[:, 2:3])
+            cand_mat = eligible_mat & ((ov_x & ov_y & ov_z) | ub_blk[:, None] | ub_blk[None, :])
+            ia_b, ib_b = np.where(cand_mat)
+            if ia_b.size > 0:
+                p_ids_b = pair_id_mat[ia_b, ib_b]
+                for k in range(b_start, b_end):
+                    if cancel_event is not None and cancel_event.is_set():
+                        budget_exceeded = True
+                        break
+                    lo_k = lo_all[:, k, :]
+                    hi_k = hi_all[:, k, :] + thresh_f32
+                    ub_k = unbounded_obj[:, k]
+                    keep_k = (
+                        (
+                            (lo_k[ia_b, 0] <= hi_k[ib_b, 0])
+                            & (lo_k[ib_b, 0] <= hi_k[ia_b, 0])
+                            & (lo_k[ia_b, 1] <= hi_k[ib_b, 1])
+                            & (lo_k[ib_b, 1] <= hi_k[ia_b, 1])
+                            & (lo_k[ia_b, 2] <= hi_k[ib_b, 2])
+                            & (lo_k[ib_b, 2] <= hi_k[ia_b, 2])
+                        )
+                        | ub_k[ia_b]
+                        | ub_k[ib_b]
+                    )
+                    if not keep_k.any():
+                        completed_intervals += 1
+                        continue
+                    ia_k = ia_b[keep_k]
+                    ib_k = ib_b[keep_k]
+                    p_ids = p_ids_b[keep_k]
+                    dt_k = float(dt_seconds[k])
+                    va0 = valid_mask[ia_k, k]
+                    va1 = valid_mask[ia_k, k + 1]
+                    vb0 = valid_mask[ib_k, k]
+                    vb1 = valid_mask[ib_k, k + 1]
+                    ep_k = va0 & vb0 & va1 & vb1
+                    if not ep_k.all():
+                        any_k = (va0 & vb0) | (va1 & vb1)
+                        pairs_with_invalid[p_ids[~ep_k]] = True
+                        pairs_ever_valid[p_ids[any_k]] = True
+                        for m in np.where((~ep_k) & any_k)[0]:
+                            existing_candidates.append(
+                                (int(p_ids[m]), global_interval_offset + k, 1, True)
+                            )
+                            if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                                budget_exceeded = True
+                                break
+                        if budget_exceeded:
+                            break
+                        valid_idx = np.where(ep_k)[0]
+                        ia_v = ia_k[valid_idx]
+                        ib_v = ib_k[valid_idx]
+                        p_v = p_ids[valid_idx]
+                    else:
+                        ia_v = ia_k
+                        ib_v = ib_k
+                        p_v = p_ids
+
+                    if ia_v.size > 0:
+                        r0_c = pos_km[ib_v, k, :] - pos_km[ia_v, k, :]
+                        r1_c = pos_km[ib_v, k + 1, :] - pos_km[ia_v, k + 1, :]
+                        v0_c = vel_km_s[ib_v, k, :] - vel_km_s[ia_v, k, :]
+                        v1_c = vel_km_s[ib_v, k + 1, :] - vel_km_s[ia_v, k + 1, :]
+                        d0_sq = np.sum(r0_c * r0_c, axis=1)
+                        d1_sq = np.sum(r1_c * r1_c, axis=1)
+                        min_d_sq_c = np.minimum(d0_sq, d1_sq)
+                        sp_sum0 = speed_all[ia_v, k] + speed_all[ib_v, k]
+                        sp_sum1 = speed_all[ia_v, k + 1] + speed_all[ib_v, k + 1]
+                        max_v_ub_c = np.maximum(sp_sum0, sp_sum1)
+                        r_min_c = np.minimum(r_min_obj_safe[ia_v, k], r_min_obj_safe[ib_v, k])
+                        orb_c = r_min_c >= R_EARTH_MIN_KM
+                        dv_c = np.sqrt(np.sum((v1_c - v0_c) ** 2, axis=1))
+                        d_approx = np.sqrt(min_d_sq_c)
+                        d_max_est = d_approx + 0.5 * max_v_ub_c * dt_k
+                        tidal_applicable = orb_c & (d_max_est <= 2000.0) & (
+                            r_min_c * r_min_c - 0.25 * d_max_est * d_max_est >= R_EARTH_MIN_KM * R_EARTH_MIN_KM
+                        )
+                        r_seg_min = np.where(
+                            tidal_applicable,
+                            np.sqrt(np.maximum(R_EARTH_MIN_KM * R_EARTH_MIN_KM, r_min_c * r_min_c - 0.25 * d_max_est * d_max_est)),
+                            R_EARTH_MIN_KM,
+                        )
+                        a_tidal = (
+                            1.5 * (2.0 * MU_EARTH_KM3_S2 / (r_seg_min ** 3)) * d_max_est
+                            + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
+                        )
+                        a_two_body = (
+                            1.25 * (2.0 * MU_EARTH_KM3_S2 / np.maximum(r_min_c, R_EARTH_MIN_KM) ** 2)
+                            + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
+                        )
+                        a_orb_c = np.where(
+                            tidal_applicable,
+                            np.minimum(a_tidal, a_two_body),
+                            np.where(orb_c, a_two_body, 0.05),
+                        )
+                        a_bound = np.where(
+                            orb_c,
+                            np.maximum(a_orb_c, 2.0 * dv_c / max(dt_k, 1e-6)),
+                            np.maximum(0.05, 4.0 * dv_c / max(dt_k, 1e-6)),
+                        )
+                        err_c = 0.125 * a_bound * (dt_k ** 2)
+                        dr_c = r1_c - r0_c
+                        dr_sq = np.sum(dr_c * dr_c, axis=1)
+                        dot_r0_dr = np.sum(r0_c * dr_c, axis=1)
+                        s = np.where(dr_sq > 1e-18, np.clip(-dot_r0_dr / np.maximum(dr_sq, 1e-18), 0.0, 1.0), 0.0)
+                        closest_lin = r0_c + s[:, None] * dr_c
+                        d_seg_sq = np.sum(closest_lin * closest_lin, axis=1)
+                        keep = (~orb_c) | (d_seg_sq <= (threshold_km + err_c) ** 2)
+                        for m in np.where(keep)[0]:
+                            existing_candidates.append(
+                                (int(p_v[m]), global_interval_offset + k, 0, False)
+                            )
+                            if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                                budget_exceeded = True
+                                break
+                        if budget_exceeded:
+                            break
+                    completed_intervals += 1
+                if budget_exceeded:
+                    break
+            else:
+                completed_intervals += b_len
+
+        evaluated_intervals_ref[0] += active_count * completed_intervals
+        if completed_intervals > 0:
+            pairs_with_evaluated_intervals |= active_mask
+        if not budget_exceeded:
+            fully_evaluated_pairs_in_window |= active_mask
+        return budget_exceeded
+
+    time_chunk = min(256, num_intervals)
+    for p_start in range(0, num_pairs, pair_batch):
+        if cancel_event is not None and cancel_event.is_set():
+            return True
+        p_end = min(p_start + pair_batch, num_pairs)
+        pb = pair_arr[p_start:p_end]
+        idx_a = pb[:, 0]
+        idx_b = pb[:, 1]
+
+        both_valid_win = all_valid_obj[idx_a] & all_valid_obj[idx_b]
+        both_orbital_win = (
+            in_orbital_obj[idx_a]
+            & in_orbital_obj[idx_b]
+            & (r_env_min_obj[idx_a] >= R_EARTH_MIN_KM)
+            & (r_env_min_obj[idx_b] >= R_EARTH_MIN_KM)
+        )
+        shell_disjoint = both_orbital_win & (
+            (r_env_min_obj[idx_b] > r_env_max_obj[idx_a] + threshold_km)
+            | (r_env_min_obj[idx_a] > r_env_max_obj[idx_b] + threshold_km)
+        )
+
+        pairs_ever_valid[p_start:p_end] |= both_valid_win
+
+        active_local = np.where(~shell_disjoint)[0]
+        skipped_local = np.where(shell_disjoint)[0]
+        evaluated_intervals_ref[0] += int(skipped_local.size) * num_intervals
+        if skipped_local.size > 0:
+            skipped_global = p_start + skipped_local
+            fully_evaluated_pairs_in_window[skipped_global] = True
+            pairs_with_evaluated_intervals[skipped_global] = True
+
+        if active_local.size == 0:
+            continue
+
+        act_pairs = p_start + active_local
+        act_a = idx_a[active_local]
+        act_b = idx_b[active_local]
+        pair_completed_all_chunks = np.ones(active_local.size, dtype=bool)
+
+        for t_start in range(0, num_intervals, time_chunk):
+            t_end = min(t_start + time_chunk, num_intervals)
+            t_slice_end = t_end + 1
+            dt_chunk = dt_seconds[t_start:t_end][None, :]
+            chunk_len = t_end - t_start
+
+            va = valid_mask[act_a, t_start:t_slice_end]
+            vb = valid_mask[act_b, t_start:t_slice_end]
+            ep_valid = va[:, :-1] & vb[:, :-1] & va[:, 1:] & vb[:, 1:]
+            any_valid = (va[:, :-1] & vb[:, :-1]) | (va[:, 1:] & vb[:, 1:])
+
+            has_any_pair = any_valid.any(axis=1)
+            if has_any_pair.any():
+                pairs_ever_valid[act_pairs[has_any_pair]] = True
+
+            if not ep_valid.all():
+                inv_mask = ~ep_valid.all(axis=1)
+                if inv_mask.any():
+                    pairs_with_invalid[act_pairs[inv_mask]] = True
+                trans_p, trans_t = np.where((~ep_valid) & any_valid)
+                for lp, lt in zip(trans_p, trans_t):
+                    existing_candidates.append(
+                        (int(act_pairs[lp]), global_interval_offset + t_start + int(lt), 1, True)
+                    )
+                    if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                        budget_exceeded = True
+                        pair_completed_all_chunks[lp:] = False
+                        break
+                if budget_exceeded:
+                    evaluated_intervals_ref[0] += int(np.sum(pair_completed_all_chunks)) * chunk_len
+                    break
+
+            r_chunk = pos_km[act_b, t_start:t_slice_end, :] - pos_km[act_a, t_start:t_slice_end, :]
+            d_sq_pts = np.sum(r_chunk * r_chunk, axis=2)
+            min_d_sq = np.minimum(d_sq_pts[:, :-1], d_sq_pts[:, 1:])
+
+            sp_sum = speed_all[act_a, t_start:t_slice_end] + speed_all[act_b, t_start:t_slice_end]
+            max_v_ub = np.maximum(sp_sum[:, :-1], sp_sum[:, 1:])
+
+            ra_pts = r_mag_all[act_a, t_start:t_slice_end]
+            rb_pts = r_mag_all[act_b, t_start:t_slice_end]
+            r_min_pts = np.minimum(ra_pts, rb_pts)
+            r_min_int_raw = np.minimum(r_min_pts[:, :-1], r_min_pts[:, 1:])
+            r_min_int_safe = np.maximum(0.0, r_min_int_raw - 0.5 * dt_chunk * np.maximum(
+                np.maximum(speed_all[act_a, t_start:t_slice_end][:, :-1], speed_all[act_a, t_start:t_slice_end][:, 1:]),
+                np.maximum(speed_all[act_b, t_start:t_slice_end][:, :-1], speed_all[act_b, t_start:t_slice_end][:, 1:]),
+            ) - 0.125 * 0.025 * (dt_chunk ** 2))
+            in_orbital_domain = r_min_int_safe >= R_EARTH_MIN_KM
+
+            a_orb_pre = np.where(
+                in_orbital_domain,
+                1.25 * (2.0 * MU_EARTH_KM3_S2 / np.maximum(r_min_int_safe, R_EARTH_MIN_KM) ** 2)
+                + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2,
+                0.05,
+            )
+            safe_reach = threshold_km + 0.5 * max_v_ub * dt_chunk + 0.125 * a_orb_pre * (dt_chunk ** 2)
+            pre_mask = ep_valid & ((min_d_sq <= safe_reach * safe_reach) | (~in_orbital_domain))
+
+            cand_p, cand_t = np.where(pre_mask)
+            if cand_p.size > 0:
+                ia_c = act_a[cand_p]
+                ib_c = act_b[cand_p]
+                t0_c = t_start + cand_t
+                t1_c = t0_c + 1
+                dt_c = dt_seconds[t0_c]
+
+                r0_c = r_chunk[cand_p, cand_t, :]
+                r1_c = r_chunk[cand_p, cand_t + 1, :]
+                v0_c = vel_km_s[ib_c, t0_c, :] - vel_km_s[ia_c, t0_c, :]
+                v1_c = vel_km_s[ib_c, t1_c, :] - vel_km_s[ia_c, t1_c, :]
+
+                dv_c = np.sqrt(np.sum((v1_c - v0_c) ** 2, axis=1))
+                r_min_c = r_min_int_safe[cand_p, cand_t]
+                orb_c = in_orbital_domain[cand_p, cand_t]
+                d_approx = np.sqrt(min_d_sq[cand_p, cand_t])
+                d_max_est = d_approx + 0.5 * max_v_ub[cand_p, cand_t] * dt_c
+                tidal_applicable = orb_c & (d_max_est <= 2000.0) & (
+                    r_min_c * r_min_c - 0.25 * d_max_est * d_max_est >= R_EARTH_MIN_KM * R_EARTH_MIN_KM
+                )
+                r_seg_min = np.where(
+                    tidal_applicable,
+                    np.sqrt(np.maximum(R_EARTH_MIN_KM * R_EARTH_MIN_KM, r_min_c * r_min_c - 0.25 * d_max_est * d_max_est)),
+                    R_EARTH_MIN_KM,
+                )
+                a_tidal = (
+                    1.5 * (2.0 * MU_EARTH_KM3_S2 / (r_seg_min ** 3)) * d_max_est
+                    + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
+                )
+                a_two_body = (
+                    1.25 * (2.0 * MU_EARTH_KM3_S2 / np.maximum(r_min_c, R_EARTH_MIN_KM) ** 2)
+                    + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
+                )
+                a_orb_c = np.where(
+                    tidal_applicable,
+                    np.minimum(a_tidal, a_two_body),
+                    np.where(orb_c, a_two_body, 0.05),
+                )
+                a_bound = np.where(
+                    orb_c,
+                    np.maximum(a_orb_c, 2.0 * dv_c / np.maximum(dt_c, 1e-6)),
+                    np.maximum(0.05, 4.0 * dv_c / np.maximum(dt_c, 1e-6)),
+                )
+                err_c = 0.125 * a_bound * (dt_c ** 2)
+
+                dr_c = r1_c - r0_c
+                dr_sq = np.sum(dr_c * dr_c, axis=1)
+                dot_r0_dr = np.sum(r0_c * dr_c, axis=1)
+                s = np.where(dr_sq > 1e-18, np.clip(-dot_r0_dr / np.maximum(dr_sq, 1e-18), 0.0, 1.0), 0.0)
+                closest_lin = r0_c + s[:, None] * dr_c
+                d_seg_sq = np.sum(closest_lin * closest_lin, axis=1)
+
+                keep = (~orb_c) | (d_seg_sq <= (threshold_km + err_c) ** 2)
+
+                kept_p = cand_p[keep]
+                kept_t = cand_t[keep]
+                for lp, lt in zip(kept_p, kept_t):
+                    existing_candidates.append(
+                        (int(act_pairs[lp]), global_interval_offset + t_start + int(lt), 0, False)
+                    )
+                    pairs_with_evaluated_intervals[int(act_pairs[lp])] = True
+                    if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                        budget_exceeded = True
+                        pair_completed_all_chunks[lp:] = False
+                        break
+
+            evaluated_intervals_ref[0] += int(np.sum(pair_completed_all_chunks)) * chunk_len
+            if pair_completed_all_chunks.any():
+                pairs_with_evaluated_intervals[act_pairs[pair_completed_all_chunks]] = True
+            if budget_exceeded:
+                break
+
+        if pair_completed_all_chunks.any():
+            fully_evaluated_pairs_in_window[act_pairs[pair_completed_all_chunks]] = True
+        if budget_exceeded:
+            break
+
+    return budget_exceeded
+
+
+def _make_sgp4_pair_evaluator(
+    records: Sequence[SatelliteRecord],
+) -> StateEvaluator:
+    ts = satellite_service.get_shared_timescale()
+
+    def _evaluate(obj_idx: int, times: Sequence[datetime]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        n = len(times)
+        sat, err = orbit_service.get_or_build_earth_satellite(records[obj_idx])
+        if sat is None or err is not None:
+            return (
+                np.full((n, 3), np.nan, dtype=np.float64),
+                np.full((n, 3), np.nan, dtype=np.float64),
+                np.zeros(n, dtype=bool),
+            )
+        t_vec = ts.from_datetimes(list(times))
+        geocentric = sat.at(t_vec)
+        pos = np.asarray(geocentric.position.km, dtype=np.float64).T
+        vel = np.asarray(geocentric.velocity.km_per_s, dtype=np.float64).T
+        msgs = geocentric.message if isinstance(geocentric.message, list) else [geocentric.message] * n
+        valid = (
+            np.isfinite(pos).all(axis=1)
+            & np.isfinite(vel).all(axis=1)
+            & np.array([m is None for m in msgs], dtype=bool)
+        )
+        return pos, vel, valid
+
+    return _evaluate
+
+
+def _evaluate_pair_at_offsets(
+    idx_a: int,
+    idx_b: int,
+    t0: datetime,
+    offsets_sec: Sequence[float],
+    evaluator: StateEvaluator,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    times = [t0 + timedelta(seconds=float(off)) for off in offsets_sec]
+    pa, va, ma = evaluator(idx_a, times)
+    pb, vb, mb = evaluator(idx_b, times)
+    valid = ma & mb & np.isfinite(pa).all(axis=1) & np.isfinite(pb).all(axis=1) & np.isfinite(va).all(axis=1) & np.isfinite(vb).all(axis=1)
+    r_rel = pb - pa
+    d2 = np.where(valid, np.sum(r_rel * r_rel, axis=1), np.nan)
+    return pa, va, pb, vb, valid, d2
+
+
+def _golden_section_refine(
+    idx_a: int,
+    idx_b: int,
+    t0: datetime,
+    a_sec: float,
+    b_sec: float,
+    evaluator: StateEvaluator,
+    eval_counter: List[int],
+    max_evals: int,
+    deadline_monotonic: float,
+    cancel_event: Optional[threading.Event] = None,
+    use_sgp4_batch: bool = False,
+) -> Tuple[Optional[float], Optional[float], str, Optional[float]]:
+    if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
+        return None, None, "timeout", None
+    if eval_counter[0] + 4 > max_evals:
+        return None, None, "budget_exhausted", None
+
+    c_sec = b_sec - GOLDEN_RATIO * (b_sec - a_sec)
+    d_sec = a_sec + GOLDEN_RATIO * (b_sec - a_sec)
+    _, _, _, _, valid_cd, d2_cd = _evaluate_pair_at_offsets(idx_a, idx_b, t0, [c_sec, d_sec], evaluator)
+    eval_counter[0] += 2
+    if not (valid_cd[0] and valid_cd[1]):
+        return None, None, "invalid_state_during_refinement", None
+    fc = float(d2_cd[0])
+    fd = float(d2_cd[1])
+
+    for _ in range(45):
+        if (b_sec - a_sec) <= COLLISION_REFINE_TOLERANCE_SECONDS:
+            break
+        if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
+            return None, None, "timeout", None
+        if eval_counter[0] + 2 > max_evals:
+            return None, None, "budget_exhausted", None
+        if fc < fd:
+            b_sec = d_sec
+            d_sec = c_sec
+            fd = fc
+            c_sec = b_sec - GOLDEN_RATIO * (b_sec - a_sec)
+            _, _, _, _, v_arr, d2_arr = _evaluate_pair_at_offsets(idx_a, idx_b, t0, [c_sec], evaluator)
+            eval_counter[0] += 1
+            if not v_arr[0]:
+                return None, None, "invalid_state_during_refinement", None
+            fc = float(d2_arr[0])
+        else:
+            a_sec = c_sec
+            c_sec = d_sec
+            fc = fd
+            d_sec = a_sec + GOLDEN_RATIO * (b_sec - a_sec)
+            _, _, _, _, v_arr, d2_arr = _evaluate_pair_at_offsets(idx_a, idx_b, t0, [d_sec], evaluator)
+            eval_counter[0] += 1
+            if not v_arr[0]:
+                return None, None, "invalid_state_during_refinement", None
+            fd = float(d2_arr[0])
+
+    width = b_sec - a_sec
+    best_off = 0.5 * (a_sec + b_sec)
+    best_d2 = min(fc, fd)
+    if width <= COLLISION_REFINE_TOLERANCE_SECONDS:
+        return best_off, best_d2, "converged", width
+    return best_off, best_d2, "max_iterations", width
+
+
+def _build_object_state(
+    record: SatelliteRecord,
+    pos: np.ndarray,
+    vel: np.ndarray,
+    tca_utc: datetime,
+    obj_source_status: DataSourceStatus,
+) -> Tuple[ConjunctionObjectState, Optional[str]]:
+    age_sec, age_warn = orbit_service.compute_epoch_age_and_warning(record, tca_utc)
+    speed = float(np.linalg.norm(vel))
+    return (
+        ConjunctionObjectState(
+            object_name=record.object_name,
+            norad_cat_id=record.norad_cat_id,
+            category=record.category,
+            orbital_epoch_utc=orbit_service.format_orbital_epoch_utc(record.epoch),
+            retrieved_at_utc=record.retrieved_at,
+            position_gcrs_km=CartesianPosition(x_km=float(pos[0]), y_km=float(pos[1]), z_km=float(pos[2])),
+            velocity_gcrs_km_s=CartesianVelocity(
+                vx_km_s=float(vel[0]),
+                vy_km_s=float(vel[1]),
+                vz_km_s=float(vel[2]),
+                speed_km_s=speed,
+            ),
+            orbital_element_age_at_tca_seconds=age_sec,
+            freshness=record.freshness,
+            data_source_status=obj_source_status.value,
+        ),
+        age_warn,
+    )
+
+
+def _batch_eval_missing(
+    requests_by_obj: Dict[int, set],
+    evaluator: StateEvaluator,
+    state_cache: Dict[Tuple[int, datetime], Tuple[np.ndarray, np.ndarray, bool]],
+    eval_counter: List[int],
+    records: Optional[Sequence[SatelliteRecord]] = None,
+) -> None:
+    if len(state_cache) > MAX_STATE_CACHE_ENTRIES:
+        evict_count = len(state_cache) - (MAX_STATE_CACHE_ENTRIES // 2)
+        for k in list(state_cache.keys())[:evict_count]:
+            state_cache.pop(k, None)
+
+    missing_by_obj: Dict[int, List[datetime]] = {}
+    all_unique_times: set = set()
+    total_missing = 0
+    for obj_idx, times_set in requests_by_obj.items():
+        missing = [t for t in times_set if (obj_idx, t) not in state_cache]
+        if missing:
+            missing.sort()
+            missing_by_obj[obj_idx] = missing
+            all_unique_times.update(missing)
+            total_missing += len(missing)
+
+    if not missing_by_obj:
+        return
+
+    if (
+        records is not None
+        and len(missing_by_obj) >= 8
+        and len(all_unique_times) <= 2500
+        and len(all_unique_times) * len(missing_by_obj) <= 300000
+    ):
+        ts = satellite_service.get_shared_timescale()
+        sorted_times = sorted(all_unique_times)
+        time_to_idx = {t_dt: i for i, t_dt in enumerate(sorted_times)}
+        t_vec = ts.from_datetimes(sorted_times)
+        n_all = len(sorted_times)
+        for obj_idx, missing in missing_by_obj.items():
+            sat, err = orbit_service.get_or_build_earth_satellite(records[obj_idx])
+            if sat is None or err is not None:
+                nan3 = np.full(3, np.nan, dtype=np.float64)
+                for t_dt in missing:
+                    state_cache[(obj_idx, t_dt)] = (nan3, nan3, False)
+                eval_counter[0] += len(missing)
+                continue
+            geocentric = sat.at(t_vec)
+            pos_all = np.asarray(geocentric.position.km, dtype=np.float64).T
+            vel_all = np.asarray(geocentric.velocity.km_per_s, dtype=np.float64).T
+            msgs = geocentric.message if isinstance(geocentric.message, list) else [geocentric.message] * n_all
+            eval_counter[0] += len(missing)
+            for t_dt in missing:
+                k = time_to_idx[t_dt]
+                pk = pos_all[k]
+                vk = vel_all[k]
+                ok = msgs[k] is None and bool(np.isfinite(pk).all() and np.isfinite(vk).all())
+                state_cache[(obj_idx, t_dt)] = (pk, vk, ok)
+        return
+
+    for obj_idx, missing in missing_by_obj.items():
+        pos, vel, valid = evaluator(obj_idx, missing)
+        eval_counter[0] += len(missing)
+        finite_p = np.isfinite(pos).all(axis=1)
+        finite_v = np.isfinite(vel).all(axis=1)
+        ok_arr = valid.astype(bool) & finite_p & finite_v
+        for k, t_dt in enumerate(missing):
+            state_cache[(obj_idx, t_dt)] = (pos[k], vel[k], bool(ok_arr[k]))
+
+
+def _refine_candidate_intervals(
+    candidates: Sequence[Tuple[int, int, int, bool]],
+    pairs: Sequence[Tuple[int, int]],
+    selected: Sequence[SatelliteRecord],
+    coarse_times: Sequence[datetime],
+    evaluator: StateEvaluator,
+    threshold_km: float,
+    dataset_id: str,
+    eval_ref_time: datetime,
+    origins_by_cat: Dict[SatelliteCategory, DataSourceStatus],
+    deadline_monotonic: float,
+    cancel_event: Optional[threading.Event] = None,
+    use_sgp4_batch: bool = False,
+) -> Tuple[
+    List[ConjunctionEvent],
+    int,
+    int,
+    int,
+    set,
+    List[str],
+]:
+    events: List[ConjunctionEvent] = []
+    subdivided_count = 0
+    unresolved_count = 0
+    refinement_failures = 0
+    unresolved_pair_indices = set()
+    warnings: List[str] = []
+    eval_counter = [0]
+    max_evals = COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING
+    screen_start = coarse_times[0]
+    screen_end = coarse_times[-1]
+
+    if not candidates:
+        return events, subdivided_count, unresolved_count, refinement_failures, unresolved_pair_indices, warnings
+
+    sgp4_recs = selected if use_sgp4_batch else None
+    state_cache: Dict[Tuple[int, datetime], Tuple[np.ndarray, np.ndarray, bool]] = {}
+    subdiv_queue: List[Tuple[int, datetime, float, float, int]] = []
+    for pair_idx, interval_idx, init_depth, _ in candidates:
+        t_start = coarse_times[interval_idx]
+        t_end = coarse_times[interval_idx + 1]
+        dt_sec = (t_end - t_start).total_seconds()
+        if dt_sec > 0:
+            subdiv_queue.append((pair_idx, t_start, 0.0, dt_sec, init_depth))
+
+    flat_checks: List[Tuple[int, datetime, float, float]] = []
+    golden_brackets: List[Tuple[int, datetime, float, float]] = []
+    subdiv_batch_size = 512
+
+    while subdiv_queue:
+        if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
+            for item in subdiv_queue:
+                unresolved_count += 1
+                unresolved_pair_indices.add(item[0])
+            subdiv_queue.clear()
+            break
+
+        batch = subdiv_queue[:subdiv_batch_size]
+        subdiv_queue = subdiv_queue[subdiv_batch_size:]
+
+        if eval_counter[0] + 2 > max_evals:
+            for item in batch:
+                unresolved_count += 1
+                unresolved_pair_indices.add(item[0])
+            for item in subdiv_queue:
+                unresolved_count += 1
+                unresolved_pair_indices.add(item[0])
+            subdiv_queue.clear()
+            break
+
+        req_by_obj: Dict[int, set] = {}
+        batch_grid_times: List[Tuple[np.ndarray, List[datetime]]] = []
+        for pair_idx, t_start, a_off, b_off, _ in batch:
+            idx_a, idx_b = pairs[pair_idx]
+            offsets = np.linspace(a_off, b_off, 9)
+            t_list = [t_start + timedelta(seconds=float(off)) for off in offsets]
+            batch_grid_times.append((offsets, t_list))
+            sa = req_by_obj.setdefault(idx_a, set())
+            sa.update(t_list)
+            sb = req_by_obj.setdefault(idx_b, set())
+            sb.update(t_list)
+
+        _batch_eval_missing(req_by_obj, evaluator, state_cache, eval_counter, records=sgp4_recs)
+
+        for (pair_idx, t_start, a_off, b_off, depth), (offsets, t_list) in zip(batch, batch_grid_times):
+            span = b_off - a_off
+            if span <= 0:
+                continue
+            if eval_counter[0] > max_evals or (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
+                unresolved_count += 1
+                unresolved_pair_indices.add(pair_idx)
+                continue
+
+            subdivided_count += 1
+            idx_a, idx_b = pairs[pair_idx]
+            pa_s = np.empty((9, 3), dtype=np.float64)
+            va_s = np.empty((9, 3), dtype=np.float64)
+            pb_s = np.empty((9, 3), dtype=np.float64)
+            vb_s = np.empty((9, 3), dtype=np.float64)
+            valid = np.zeros(9, dtype=bool)
+            for k, t_dt in enumerate(t_list):
+                pa_k, va_k, oka = state_cache[(idx_a, t_dt)]
+                pb_k, vb_k, okb = state_cache[(idx_b, t_dt)]
+                pa_s[k] = pa_k
+                va_s[k] = va_k
+                pb_s[k] = pb_k
+                vb_s[k] = vb_k
+                valid[k] = oka and okb
+
+            if not valid.any():
+                unresolved_count += 1
+                unresolved_pair_indices.add(pair_idx)
+                continue
+
+            if not valid.all():
+                if depth < COLLISION_MAX_SUBDIVISION_DEPTH and span > COLLISION_MIN_SUBDIVISION_INTERVAL_SECONDS * 2:
+                    mid = 0.5 * (a_off + b_off)
+                    subdiv_queue.append((pair_idx, t_start, a_off, mid, depth + 1))
+                    subdiv_queue.append((pair_idx, t_start, mid, b_off, depth + 1))
+                else:
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(pair_idx)
+                continue
+
+            r_rel_s = pb_s - pa_s
+            d2 = np.sum(r_rel_s * r_rel_s, axis=1)
+
+            if np.nanmax(d2) - np.nanmin(d2) <= 1e-9:
+                flat_checks.append((pair_idx, t_start, 0.5 * (a_off + b_off), span))
+                continue
+
+            sub_dt = span / 8.0
+            v_rel_s = vb_s - va_s
+            dv_sub = float(np.max(np.linalg.norm(v_rel_s[1:] - v_rel_s[:-1], axis=1)))
+            r_min_s = float(min(np.min(np.linalg.norm(pa_s, axis=1)), np.min(np.linalg.norm(pb_s, axis=1))))
+            in_orb = r_min_s >= R_EARTH_MIN_KM
+
+            if in_orb:
+                d_sub_min = float(np.sqrt(np.min(d2)))
+                a_tidal_s = 1.5 * (2.0 * MU_EARTH_KM3_S2 / (R_EARTH_MIN_KM ** 3)) * min(d_sub_min + 200.0, 2000.0) + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
+                a_sub = max(a_tidal_s, 2.0 * dv_sub / max(sub_dt, 1e-6))
+            else:
+                a_sub = max(0.05, 4.0 * dv_sub / max(sub_dt, 1e-6))
+
+            sub_err = 0.125 * a_sub * (sub_dt ** 2)
+            dr_s = r_rel_s[1:] - r_rel_s[:-1]
+            dr_s_sq = np.sum(dr_s * dr_s, axis=1)
+            dot_s = np.sum(r_rel_s[:-1] * dr_s, axis=1)
+            s_sub = np.where(dr_s_sq > 1e-18, np.clip(-dot_s / np.maximum(dr_s_sq, 1e-18), 0.0, 1.0), 0.0)
+            seg_min_sq = float(np.min(np.sum((r_rel_s[:-1] + s_sub[:, None] * dr_s) ** 2, axis=1)))
+
+            if seg_min_sq > (threshold_km + sub_err) ** 2 and (in_orb or dv_sub > 0.0):
+                continue
+
+            if sub_dt > 10.0 and seg_min_sq <= (threshold_km + sub_err + 2.0) ** 2 and depth < 2:
+                mid = 0.5 * (a_off + b_off)
+                subdiv_queue.append((pair_idx, t_start, a_off, mid, depth + 1))
+                subdiv_queue.append((pair_idx, t_start, mid, b_off, depth + 1))
+                continue
+
+            rdot_s = np.sum(r_rel_s * v_rel_s, axis=1)
+            bracket_set = set()
+            for k in range(len(d2) - 1):
+                if rdot_s[k] <= 0.0 <= rdot_s[k + 1] and (rdot_s[k] < 0.0 or rdot_s[k + 1] > 0.0):
+                    bracket_set.add((float(offsets[k]), float(offsets[k + 1])))
+
+            for k in range(len(d2)):
+                is_local = False
+                if k == 0:
+                    if d2[0] < d2[1] or (d2[0] == d2[1] and len(d2) > 2 and d2[0] <= d2[2]):
+                        is_local = True
+                elif k == len(d2) - 1:
+                    if d2[-1] < d2[-2] or (d2[-1] == d2[-2] and len(d2) > 2 and d2[-1] <= d2[-3]):
+                        is_local = True
+                else:
+                    if d2[k] <= d2[k - 1] and d2[k] <= d2[k + 1] and (d2[k] < d2[k - 1] or d2[k] < d2[k + 1]):
+                        is_local = True
+                if is_local:
+                    left_off = float(offsets[max(0, k - 1)])
+                    right_off = float(offsets[min(len(offsets) - 1, k + 1)])
+                    bracket_set.add((left_off, right_off))
+
+            for left_off, right_off in sorted(bracket_set):
+                golden_brackets.append((pair_idx, t_start, left_off, right_off))
+
+    if flat_checks:
+        req_flat: Dict[int, set] = {}
+        for pair_idx, t_start, mid_off, _ in flat_checks:
+            idx_a, idx_b = pairs[pair_idx]
+            t_dt = t_start + timedelta(seconds=float(mid_off))
+            req_flat.setdefault(idx_a, set()).add(t_dt)
+            req_flat.setdefault(idx_b, set()).add(t_dt)
+        _batch_eval_missing(req_flat, evaluator, state_cache, eval_counter, records=sgp4_recs)
+        for pair_idx, t_start, mid_off, span in flat_checks:
+            idx_a, idx_b = pairs[pair_idx]
+            status_a = origins_by_cat.get(selected[idx_a].category, DataSourceStatus.UNAVAILABLE)
+            status_b = origins_by_cat.get(selected[idx_b].category, DataSourceStatus.UNAVAILABLE)
+            t_dt = t_start + timedelta(seconds=float(mid_off))
+            pa0, va0, oka = state_cache[(idx_a, t_dt)]
+            pb0, vb0, okb = state_cache[(idx_b, t_dt)]
+            if oka and okb:
+                r_rel = pb0 - pa0
+                sep = float(np.linalg.norm(r_rel))
+                if sep <= threshold_km + THRESHOLD_BOUNDARY_EPSILON_KM:
+                    v_rel = vb0 - va0
+                    rel_speed = float(np.linalg.norm(v_rel))
+                    obj_a_state, w_a = _build_object_state(selected[idx_a], pa0, va0, t_dt, status_a)
+                    obj_b_state, w_b = _build_object_state(selected[idx_b], pb0, vb0, t_dt, status_b)
+                    ev_warns = [w for w in (w_a, w_b) if w]
+                    t_until = (t_dt - eval_ref_time).total_seconds()
+                    ev_id = hashlib.sha256(
+                        f"{dataset_id}:{obj_a_state.norad_cat_id}:{obj_b_state.norad_cat_id}:{t_dt.isoformat()}".encode("utf-8")
+                    ).hexdigest()[:16]
+                    events.append(
+                        ConjunctionEvent(
+                            event_id=ev_id,
+                            dataset_id=dataset_id,
+                            tca_utc=t_dt,
+                            minimum_separation_km=sep,
+                            relative_speed_km_s=rel_speed,
+                            relative_position_gcrs_km=CartesianPosition(
+                                x_km=float(r_rel[0]), y_km=float(r_rel[1]), z_km=float(r_rel[2])
+                            ),
+                            relative_velocity_gcrs_km_s=CartesianVelocity(
+                                vx_km_s=float(v_rel[0]),
+                                vy_km_s=float(v_rel[1]),
+                                vz_km_s=float(v_rel[2]),
+                                speed_km_s=rel_speed,
+                            ),
+                            time_until_tca_seconds=t_until,
+                            has_passed=t_until < 0.0,
+                            refinement_status="flat_minimum",
+                            achieved_tolerance_seconds=span,
+                            is_boundary_constrained=(
+                                abs((t_dt - screen_start).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
+                                or abs((screen_end - t_dt).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
+                            ),
+                            object_a=obj_a_state,
+                            object_b=obj_b_state,
+                            warnings=ev_warns,
+                        )
+                    )
+
+    golden_batch_size = 1024
+    for g_start in range(0, len(golden_brackets), golden_batch_size):
+        g_batch = golden_brackets[g_start:g_start + golden_batch_size]
+        states: List[Dict[str, Any]] = []
+        ready_for_init: List[int] = []
+
+        for idx_g, (pair_idx, t_start, left_off, right_off) in enumerate(g_batch):
+            if right_off - left_off <= COLLISION_REFINE_TOLERANCE_SECONDS:
+                states.append({
+                    "pair_idx": pair_idx,
+                    "t_start": t_start,
+                    "a": left_off,
+                    "b": right_off,
+                    "cand_off": 0.5 * (left_off + right_off),
+                    "status": "converged",
+                    "tol": right_off - left_off,
+                    "done": True,
+                })
+            elif (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic or eval_counter[0] + 4 > max_evals:
+                refinement_failures += 1
+                unresolved_count += 1
+                unresolved_pair_indices.add(pair_idx)
+                states.append({"done": True, "cand_off": None})
+            else:
+                c_sec = right_off - GOLDEN_RATIO * (right_off - left_off)
+                d_sec = left_off + GOLDEN_RATIO * (right_off - left_off)
+                states.append({
+                    "pair_idx": pair_idx,
+                    "t_start": t_start,
+                    "a": left_off,
+                    "b": right_off,
+                    "c": c_sec,
+                    "d": d_sec,
+                    "fc": 0.0,
+                    "fd": 0.0,
+                    "cand_off": None,
+                    "status": "max_iterations",
+                    "tol": right_off - left_off,
+                    "done": False,
+                })
+                ready_for_init.append(idx_g)
+
+        if ready_for_init:
+            req_init: Dict[int, set] = {}
+            for idx_g in ready_for_init:
+                st = states[idx_g]
+                ia, ib = pairs[st["pair_idx"]]
+                tc = st["t_start"] + timedelta(seconds=float(st["c"]))
+                td = st["t_start"] + timedelta(seconds=float(st["d"]))
+                req_init.setdefault(ia, set()).update((tc, td))
+                req_init.setdefault(ib, set()).update((tc, td))
+            _batch_eval_missing(req_init, evaluator, state_cache, eval_counter, records=sgp4_recs)
+
+            active_gs: List[int] = []
+            for idx_g in ready_for_init:
+                st = states[idx_g]
+                ia, ib = pairs[st["pair_idx"]]
+                tc = st["t_start"] + timedelta(seconds=float(st["c"]))
+                td = st["t_start"] + timedelta(seconds=float(st["d"]))
+                pac, _, okac = state_cache[(ia, tc)]
+                pbc, _, okbc = state_cache[(ib, tc)]
+                pad, _, okad = state_cache[(ia, td)]
+                pbd, _, okbd = state_cache[(ib, td)]
+                if not (okac and okbc and okad and okbd):
+                    refinement_failures += 1
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(st["pair_idx"])
+                    st["done"] = True
+                    continue
+                rc = pbc - pac
+                rd = pbd - pad
+                st["fc"] = float(np.dot(rc, rc))
+                st["fd"] = float(np.dot(rd, rd))
+                active_gs.append(idx_g)
+
+            for _ in range(45):
+                next_active: List[int] = []
+                req_wave: Dict[int, set] = {}
+                probe_info: List[Tuple[int, bool, float]] = []
+
+                for idx_g in active_gs:
+                    st = states[idx_g]
+                    if (st["b"] - st["a"]) <= COLLISION_REFINE_TOLERANCE_SECONDS:
+                        st["cand_off"] = 0.5 * (st["a"] + st["b"])
+                        st["status"] = "converged"
+                        st["tol"] = st["b"] - st["a"]
+                        st["done"] = True
+                        continue
+                    if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic or eval_counter[0] + 2 > max_evals:
+                        refinement_failures += 1
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(st["pair_idx"])
+                        st["done"] = True
+                        continue
+                    if st["fc"] < st["fd"]:
+                        st["b"] = st["d"]
+                        st["d"] = st["c"]
+                        st["fd"] = st["fc"]
+                        new_c = st["b"] - GOLDEN_RATIO * (st["b"] - st["a"])
+                        st["c"] = new_c
+                        t_probe = st["t_start"] + timedelta(seconds=float(new_c))
+                        ia, ib = pairs[st["pair_idx"]]
+                        req_wave.setdefault(ia, set()).add(t_probe)
+                        req_wave.setdefault(ib, set()).add(t_probe)
+                        probe_info.append((idx_g, True, new_c))
+                    else:
+                        st["a"] = st["c"]
+                        st["c"] = st["d"]
+                        st["fc"] = st["fd"]
+                        new_d = st["a"] + GOLDEN_RATIO * (st["b"] - st["a"])
+                        st["d"] = new_d
+                        t_probe = st["t_start"] + timedelta(seconds=float(new_d))
+                        ia, ib = pairs[st["pair_idx"]]
+                        req_wave.setdefault(ia, set()).add(t_probe)
+                        req_wave.setdefault(ib, set()).add(t_probe)
+                        probe_info.append((idx_g, False, new_d))
+
+                if not probe_info:
+                    break
+                _batch_eval_missing(req_wave, evaluator, state_cache, eval_counter, records=sgp4_recs)
+                for idx_g, is_c, off_val in probe_info:
+                    st = states[idx_g]
+                    ia, ib = pairs[st["pair_idx"]]
+                    t_probe = st["t_start"] + timedelta(seconds=float(off_val))
+                    pa_p, _, oka = state_cache[(ia, t_probe)]
+                    pb_p, _, okb = state_cache[(ib, t_probe)]
+                    if not (oka and okb):
+                        refinement_failures += 1
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(st["pair_idx"])
+                        st["done"] = True
+                        continue
+                    r_p = pb_p - pa_p
+                    val = float(np.dot(r_p, r_p))
+                    if is_c:
+                        st["fc"] = val
+                    else:
+                        st["fd"] = val
+                    next_active.append(idx_g)
+                active_gs = next_active
+                if not active_gs:
+                    break
+
+            for idx_g in active_gs:
+                st = states[idx_g]
+                if not st["done"]:
+                    width = st["b"] - st["a"]
+                    st["cand_off"] = 0.5 * (st["a"] + st["b"])
+                    st["tol"] = width
+                    st["status"] = "converged" if width <= COLLISION_REFINE_TOLERANCE_SECONDS else "max_iterations"
+                    st["done"] = True
+
+        final_eval_req: Dict[int, set] = {}
+        final_items: List[Dict[str, Any]] = []
+        for st in states:
+            if st.get("cand_off") is not None:
+                ia, ib = pairs[st["pair_idx"]]
+                t_fin = st["t_start"] + timedelta(seconds=float(st["cand_off"]))
+                final_eval_req.setdefault(ia, set()).add(t_fin)
+                final_eval_req.setdefault(ib, set()).add(t_fin)
+                final_items.append(st)
+
+        if final_items:
+            _batch_eval_missing(final_eval_req, evaluator, state_cache, eval_counter, records=sgp4_recs)
+            for st in final_items:
+                pair_idx = st["pair_idx"]
+                ia, ib = pairs[pair_idx]
+                tca_utc = st["t_start"] + timedelta(seconds=float(st["cand_off"]))
+                pa0, va0, oka = state_cache[(ia, tca_utc)]
+                pb0, vb0, okb = state_cache[(ib, tca_utc)]
+                if not (oka and okb):
+                    refinement_failures += 1
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(pair_idx)
+                    continue
+                r_rel = pb0 - pa0
+                v_rel = vb0 - va0
+                sep = float(np.linalg.norm(r_rel))
+                rel_speed = float(np.linalg.norm(v_rel))
+                if not (math.isfinite(sep) and math.isfinite(rel_speed)):
+                    refinement_failures += 1
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(pair_idx)
+                    continue
+                if sep <= threshold_km + THRESHOLD_BOUNDARY_EPSILON_KM:
+                    status_a = origins_by_cat.get(selected[ia].category, DataSourceStatus.UNAVAILABLE)
+                    status_b = origins_by_cat.get(selected[ib].category, DataSourceStatus.UNAVAILABLE)
+                    obj_a_state, w_a = _build_object_state(selected[ia], pa0, va0, tca_utc, status_a)
+                    obj_b_state, w_b = _build_object_state(selected[ib], pb0, vb0, tca_utc, status_b)
+                    ev_warns = [w for w in (w_a, w_b) if w]
+                    t_until = (tca_utc - eval_ref_time).total_seconds()
+                    ev_id = hashlib.sha256(
+                        f"{dataset_id}:{obj_a_state.norad_cat_id}:{obj_b_state.norad_cat_id}:{tca_utc.isoformat()}".encode("utf-8")
+                    ).hexdigest()[:16]
+                    events.append(
+                        ConjunctionEvent(
+                            event_id=ev_id,
+                            dataset_id=dataset_id,
+                            tca_utc=tca_utc,
+                            minimum_separation_km=sep,
+                            relative_speed_km_s=rel_speed,
+                            relative_position_gcrs_km=CartesianPosition(
+                                x_km=float(r_rel[0]), y_km=float(r_rel[1]), z_km=float(r_rel[2])
+                            ),
+                            relative_velocity_gcrs_km_s=CartesianVelocity(
+                                vx_km_s=float(v_rel[0]),
+                                vy_km_s=float(v_rel[1]),
+                                vz_km_s=float(v_rel[2]),
+                                speed_km_s=rel_speed,
+                            ),
+                            time_until_tca_seconds=t_until,
+                            has_passed=t_until < 0.0,
+                            refinement_status=st["status"],
+                            achieved_tolerance_seconds=st["tol"],
+                            is_boundary_constrained=(
+                                abs((tca_utc - screen_start).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
+                                or abs((screen_end - tca_utc).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
+                            ),
+                            object_a=obj_a_state,
+                            object_b=obj_b_state,
+                            warnings=ev_warns,
+                        )
+                    )
+
+    if refinement_failures > 0:
+        warnings.append(f"{refinement_failures} candidate refinement(s) failed.")
+    if unresolved_count > 0:
+        warnings.append(f"{unresolved_count} candidate interval(s) could not be resolved.")
+    return events, subdivided_count, unresolved_count, refinement_failures, unresolved_pair_indices, warnings
+
+
+def _deduplicate_and_sort_events(
+    events: List[ConjunctionEvent],
+    pairs: Sequence[Tuple[int, int]],
+    selected: Sequence[SatelliteRecord],
+    evaluator: StateEvaluator,
+    step_seconds: int = 60,
+) -> List[ConjunctionEvent]:
+    converged_dup_sec = max(4.0 * COLLISION_REFINE_TOLERANCE_SECONDS, 0.1)
+    flat_merge_window_sec = max(1.0, float(step_seconds) * 1.5)
+    idx_by_pair_ids = {
+        (selected[ia].norad_cat_id, selected[ib].norad_cat_id): (ia, ib)
+        for ia, ib in pairs
+    }
+
+    by_pair: Dict[Tuple[int, int], List[ConjunctionEvent]] = {}
+    for ev in events:
+        key = (ev.object_a.norad_cat_id, ev.object_b.norad_cat_id)
+        by_pair.setdefault(key, []).append(ev)
+
+    merged: List[ConjunctionEvent] = []
+    for pair_key, pair_events in by_pair.items():
+        pair_events.sort(key=lambda e: (e.tca_utc, e.minimum_separation_km))
+        kept: List[ConjunctionEvent] = []
+        last_flat_tca: Optional[datetime] = None
+        ia, ib = idx_by_pair_ids.get(pair_key, (0, 0))
+
+        for ev in pair_events:
+            if kept:
+                prev = kept[-1]
+                dt_prev = abs((ev.tca_utc - prev.tca_utc).total_seconds())
+                if dt_prev <= converged_dup_sec:
+                    if ev.minimum_separation_km < prev.minimum_separation_km:
+                        kept[-1] = ev
+                    if ev.refinement_status == "flat_minimum":
+                        last_flat_tca = ev.tca_utc
+                    continue
+                if (
+                    ev.refinement_status == "flat_minimum"
+                    and prev.refinement_status == "flat_minimum"
+                    and abs(ev.minimum_separation_km - prev.minimum_separation_km) <= 1e-6
+                    and last_flat_tca is not None
+                    and abs((ev.tca_utc - last_flat_tca).total_seconds()) <= flat_merge_window_sec
+                ):
+                    last_flat_tca = ev.tca_utc
+                    continue
+                if dt_prev <= 1.0 and pair_key in idx_by_pair_ids:
+                    mid_t = prev.tca_utc + timedelta(seconds=0.5 * dt_prev)
+                    pa, _, pb, _, v_arr, _ = _evaluate_pair_at_offsets(ia, ib, mid_t, [0.0], evaluator)
+                    if v_arr[0]:
+                        mid_sep = float(np.linalg.norm(pb[0] - pa[0]))
+                        if mid_sep <= max(prev.minimum_separation_km, ev.minimum_separation_km) + 1e-6:
+                            if ev.minimum_separation_km < prev.minimum_separation_km:
+                                kept[-1] = ev
+                            continue
+
+            kept.append(ev)
+            last_flat_tca = ev.tca_utc if ev.refinement_status == "flat_minimum" else None
+        merged.extend(kept)
+
+    merged.sort(
+        key=lambda e: (
+            e.minimum_separation_km,
+            e.tca_utc,
+            e.object_a.norad_cat_id,
+            e.object_b.norad_cat_id,
+        )
+    )
+    return merged
+
+
+def _runtime_config_signature() -> Tuple[Any, ...]:
+    return (
+        orbit_service.ORBIT_EPOCH_AGE_WARNING_DAYS,
+        COLLISION_REFINE_TOLERANCE_SECONDS,
+        COLLISION_MAX_CANDIDATE_INTERVALS,
+        COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING,
+        COLLISION_MAX_STORED_EVENTS,
+    )
+
+
+def _build_metadata_digest(
+    origins_by_cat: Dict[SatelliteCategory, DataSourceStatus],
+    snapshot_warnings: Sequence[str],
+    data_status: DataSourceStatus,
+    missing_required_cat: bool,
+    selected: Sequence[SatelliteRecord],
+) -> str:
+    payload = (
+        tuple(
+            (c.value, origins_by_cat.get(c, DataSourceStatus.UNAVAILABLE).value)
+            for c in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS)
+        ),
+        tuple(snapshot_warnings),
+        data_status.value,
+        missing_required_cat,
+        tuple((r.norad_cat_id, r.freshness.value) for r in selected),
+    )
+    return hashlib.sha256(repr(payload).encode("utf-8")).hexdigest()[:16]
+
+
+def _build_cache_key(
+    dataset_id: str,
+    mode: ScreeningMode,
+    start_utc: datetime,
+    horizon_hours: float,
+    step_seconds: int,
+    threshold_km: float,
+    target_norad_id: Optional[int],
+    category_filter: Optional[str],
+    offline_mode: bool,
+    ref_time_mode: str,
+    metadata_digest: str = "",
+) -> str:
+    return (
+        f"{ALGORITHM_VERSION}|{dataset_id}|{metadata_digest}|{mode.value}|{start_utc.isoformat()}|"
+        f"{horizon_hours}|{step_seconds}|{threshold_km}|{target_norad_id}|"
+        f"{category_filter}|{offline_mode}|{ref_time_mode}|{_runtime_config_signature()}"
+    )
+
+
+def _format_response_from_cached(
+    summary: ScreeningSummary,
+    all_events: List[ConjunctionEvent],
+    limit: int,
+    eval_ref_time: datetime,
+    served_from_cache: bool,
+) -> CollisionScreenResponse:
+    sliced = all_events[:limit]
+    updated_events: List[ConjunctionEvent] = []
+    for ev in sliced:
+        t_until = (ev.tca_utc - eval_ref_time).total_seconds()
+        updated_events.append(
+            ev.model_copy(
+                update={
+                    "time_until_tca_seconds": t_until,
+                    "has_passed": t_until < 0.0,
+                }
+            )
+        )
+    updated_summary = summary.model_copy(
+        update={
+            "evaluation_reference_time_utc": eval_ref_time,
+            "result_limit": limit,
+            "returned_events": len(updated_events),
+            "is_truncated": summary.total_events_detected > len(updated_events),
+            "served_from_cache": served_from_cache,
+        }
+    )
+    return CollisionScreenResponse(summary=updated_summary, events=updated_events)
+
+
+def _run_screening_core(
+    mode: ScreeningMode,
+    start_utc: datetime,
+    eval_ref_time: datetime,
+    ref_time_mode: str,
+    horizon_hours: float,
+    step_seconds: int,
+    threshold_km: float,
+    target_norad_id: Optional[int],
+    category_filter: Optional[str],
+    selected: Sequence[SatelliteRecord],
+    pairs: Sequence[Tuple[int, int]],
+    available_count: int,
+    filtered_out: int,
+    snapshot_warnings: Sequence[str],
+    origins_by_cat: Dict[SatelliteCategory, DataSourceStatus],
+    data_status: DataSourceStatus,
+    missing_required_cat: bool,
+    offline_mode: bool,
+    dataset_id: str,
+    evaluator: Optional[StateEvaluator] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> Tuple[ScreeningSummary, List[ConjunctionEvent], bool]:
+    t0_wall = time.perf_counter()
+    deadline = t0_wall + COLLISION_SCREENING_TIMEOUT_SECONDS
+    coarse_times = orbit_service.generate_trajectory_timestamps(
+        start_time=start_utc,
+        duration_hours=horizon_hours,
+        step_seconds=step_seconds,
+    )
+    num_objects = len(selected)
+    num_pairs = len(pairs)
+    num_times = len(coarse_times)
+    window_t, pair_batch = _compute_window_and_memory_budget(num_objects, num_pairs, num_times)
+
+    candidates: List[Tuple[int, int, int, bool]] = []
+    pairs_with_invalid = np.zeros(num_pairs, dtype=bool)
+    pairs_ever_valid = np.zeros(num_pairs, dtype=bool)
+    pairs_with_evaluated_intervals = np.zeros(num_pairs, dtype=bool)
+    fully_evaluated_pairs = np.ones(num_pairs, dtype=bool)
+    evaluated_intervals_ref = [0]
+    broad_budget_hit = False
+    prop_warnings: List[str] = []
+    failed_obj_indices = set(range(num_objects))
+    total_failed_samples = 0
+
+    w_start = 0
+    w_step = max(1, window_t - 1)
+    while w_start < num_times:
+        if cancel_event is not None and cancel_event.is_set():
+            broad_budget_hit = True
+            break
+        w_end = min(w_start + window_t, num_times)
+        window_times = coarse_times[w_start:w_end]
+        pos_w, vel_w, valid_w, w_warns = _propagate_window(
+            selected, window_times, evaluator=evaluator
+        )
+        for w in w_warns:
+            if w not in prop_warnings and len(prop_warnings) < 25:
+                prop_warnings.append(w)
+
+        valid_any_w = valid_w.any(axis=1)
+        for oi in np.where(valid_any_w)[0]:
+            failed_obj_indices.discard(int(oi))
+
+        if w_start == 0:
+            total_failed_samples += int((~valid_w).sum())
+        else:
+            total_failed_samples += int((~valid_w[:, 1:]).sum())
+
+        dt_w = np.array(
+            [(window_times[k + 1] - window_times[k]).total_seconds() for k in range(len(window_times) - 1)],
+            dtype=np.float64,
+        )
+        win_fully_evaluated = np.zeros(num_pairs, dtype=bool)
+        hit = _broad_phase_screen_window(
+            pairs,
+            pos_w,
+            vel_w,
+            valid_w,
+            dt_w,
+            w_start,
+            threshold_km,
+            pair_batch,
+            candidates,
+            pairs_with_invalid,
+            pairs_ever_valid,
+            pairs_with_evaluated_intervals,
+            evaluated_intervals_ref,
+            win_fully_evaluated,
+            cancel_event=cancel_event,
+        )
+        fully_evaluated_pairs &= win_fully_evaluated
+        if hit:
+            broad_budget_hit = True
+            break
+        if w_end == num_times:
+            break
+        w_start += w_step
+
+    active_eval = evaluator if evaluator is not None else _make_sgp4_pair_evaluator(selected)
+    (
+        raw_events,
+        subdivided_count,
+        unresolved_count,
+        refinement_failures,
+        unresolved_pairs,
+        refine_warnings,
+    ) = _refine_candidate_intervals(
+        candidates,
+        pairs,
+        selected,
+        coarse_times,
+        active_eval,
+        threshold_km,
+        dataset_id,
+        eval_ref_time,
+        origins_by_cat,
+        deadline,
+        cancel_event=cancel_event,
+        use_sgp4_batch=(evaluator is None),
+    )
+
+    deduped_events = _deduplicate_and_sort_events(
+        raw_events, pairs, selected, active_eval, step_seconds=step_seconds
+    )
+    total_events_detected = len(deduped_events)
+    count_incomplete = broad_budget_hit or unresolved_count > 0 or refinement_failures > 0
+    if total_events_detected > COLLISION_MAX_STORED_EVENTS:
+        retained_events = deduped_events[:COLLISION_MAX_STORED_EVENTS]
+        count_incomplete = True
+    else:
+        retained_events = deduped_events
+
+    total_pair_intervals = num_pairs * max(0, num_times - 1)
+    unexamined_intervals = max(0, total_pair_intervals - evaluated_intervals_ref[0])
+
+    unresolved_mask = np.zeros(num_pairs, dtype=bool)
+    if unresolved_pairs:
+        unresolved_mask[list(unresolved_pairs)] = True
+
+    not_fully_eval = ~fully_evaluated_pairs
+    partial_mask = (not_fully_eval & (pairs_with_evaluated_intervals | pairs_with_invalid)) | (
+        fully_evaluated_pairs & pairs_ever_valid & (pairs_with_invalid | unresolved_mask)
+    )
+    unprocessed_mask = not_fully_eval & (~(pairs_with_evaluated_intervals | pairs_with_invalid))
+    skipped_mask = fully_evaluated_pairs & (~pairs_ever_valid)
+    fully_screened_mask = fully_evaluated_pairs & pairs_ever_valid & (~(pairs_with_invalid | unresolved_mask))
+
+    partial_pairs = int(np.sum(partial_mask))
+    unprocessed_pairs = int(np.sum(unprocessed_mask))
+    skipped_pairs = int(np.sum(skipped_mask))
+    fully_screened_pairs = int(np.sum(fully_screened_mask))
+
+    if fully_screened_pairs == 0 and partial_pairs == 0 and num_pairs > 0:
+        completeness = ScreeningCompleteness.FAILED
+    elif (
+        broad_budget_hit
+        or unresolved_count > 0
+        or unexamined_intervals > 0
+        or unprocessed_pairs > 0
+        or partial_pairs > 0
+        or skipped_pairs > 0
+        or missing_required_cat
+    ):
+        completeness = ScreeningCompleteness.PARTIAL
+    else:
+        completeness = ScreeningCompleteness.COMPLETE
+
+    all_warnings = list(snapshot_warnings)
+    for w in prop_warnings + refine_warnings:
+        if w not in all_warnings:
+            all_warnings.append(w)
+    if broad_budget_hit:
+        all_warnings.append(
+            f"Candidate interval budget ({COLLISION_MAX_CANDIDATE_INTERVALS}) or execution limit reached; screening is partial."
+        )
+    if missing_required_cat:
+        all_warnings.append(
+            "One or more required satellite categories are unavailable; screening is partial."
+        )
+    if data_status in {DataSourceStatus.STALE, DataSourceStatus.PERSISTED, DataSourceStatus.DEMONSTRATION}:
+        all_warnings.append(
+            f"Screening used {data_status.value} orbital elements; predictions are preliminary estimates."
+        )
+
+    freshness_vals = {r.freshness for r in selected}
+    overall_freshness = (
+        DataFreshness.STALE
+        if DataFreshness.STALE in freshness_vals
+        else (DataFreshness.FRESH if DataFreshness.FRESH in freshness_vals else DataFreshness.UNKNOWN)
+    )
+
+    elapsed_ms = (time.perf_counter() - t0_wall) * 1000.0
+    screening_id = hashlib.sha256(
+        f"{dataset_id}:{mode.value}:{start_utc.isoformat()}:{elapsed_ms}".encode("utf-8")
+    ).hexdigest()[:12]
+
+    summary = ScreeningSummary(
+        screening_id=screening_id,
+        dataset_id=dataset_id,
+        screening_mode=mode,
+        start_time_utc=coarse_times[0],
+        end_time_utc=coarse_times[-1],
+        generated_at_utc=datetime.now(timezone.utc),
+        evaluation_reference_time_utc=eval_ref_time,
+        horizon_hours=horizon_hours,
+        coarse_step_seconds=step_seconds,
+        threshold_km=threshold_km,
+        target_norad_id=target_norad_id,
+        category_filter=category_filter,
+        result_limit=len(retained_events),
+        available_objects=available_count,
+        selected_objects=num_objects,
+        filtered_out_objects=filtered_out,
+        eligible_pairs=num_pairs,
+        fully_screened_pairs=fully_screened_pairs,
+        partially_screened_pairs=partial_pairs,
+        unprocessed_pairs=unprocessed_pairs,
+        skipped_pairs=skipped_pairs,
+        failed_objects=len(failed_obj_indices),
+        failed_propagation_samples=total_failed_samples,
+        candidate_intervals=len(candidates),
+        subdivided_intervals=subdivided_count,
+        unresolved_intervals=unresolved_count,
+        unexamined_intervals=unexamined_intervals,
+        refinement_failures=refinement_failures,
+        total_events_detected=total_events_detected,
+        retained_events=len(retained_events),
+        returned_events=len(retained_events),
+        is_truncated=False,
+        is_count_incomplete=count_incomplete,
+        served_from_cache=False,
+        computation_time_ms=round(elapsed_ms, 2),
+        data_source_status=data_status.value,
+        freshness=overall_freshness,
+        offline_mode=offline_mode,
+        reference_time_mode=ref_time_mode,
+        completeness=completeness,
+        warnings=all_warnings,
+    )
+    return summary, retained_events, (completeness == ScreeningCompleteness.COMPLETE)
+
+
+def screen_collisions(
+    mode: ScreeningMode = ScreeningMode.SATELLITES_VS_DEBRIS,
+    start_time: Optional[datetime] = None,
+    horizon_hours: float = COLLISION_DEFAULT_HORIZON_HOURS,
+    step_seconds: int = COLLISION_DEFAULT_STEP_SECONDS,
+    threshold_km: float = COLLISION_DEFAULT_THRESHOLD_KM,
+    target_norad_id: Optional[int] = None,
+    category_filter: Optional[str] = None,
+    limit: int = COLLISION_DEFAULT_LIMIT,
+    evaluator: Optional[StateEvaluator] = None,
+) -> CollisionScreenResponse:
+    global _latest_completed_summary, _latest_completed_dataset_id, _latest_completed_scope
+
+    norm_cat = _validate_screening_params(
+        mode, horizon_hours, step_seconds, threshold_km, limit, target_norad_id, category_filter
+    )
+    start_utc, eval_ref_time, ref_time_mode, _ = _resolve_reference_and_start_time(start_time)
+
+    cfg_sig = _runtime_config_signature()
+    fast_key: Optional[Tuple[Any, ...]] = None
+    if evaluator is None:
+        if _shutdown_flag.is_set():
+            raise ScreeningOverloadError("Collision screening is shutting down.")
+        ds_token = satellite_service.get_dataset_cache_token()
+        if ds_token is not None:
+            fast_key = (
+                ALGORITHM_VERSION,
+                ds_token,
+                cfg_sig,
+                mode.value,
+                start_utc,
+                horizon_hours,
+                step_seconds,
+                threshold_km,
+                target_norad_id,
+                norm_cat,
+                ref_time_mode,
+            )
+            with _cache_lock:
+                if _shutdown_flag.is_set():
+                    raise ScreeningOverloadError("Collision screening is shutting down.")
+                mapped_key = _fast_cache_key_map.get(fast_key)
+                if mapped_key is not None:
+                    cached = _result_cache.get(mapped_key)
+                    if cached is not None:
+                        cached_at, cached_summary, cached_events, is_complete = cached
+                        if is_complete and (time.monotonic() - cached_at) <= COLLISION_RESULT_CACHE_TTL_SECONDS:
+                            _fast_cache_key_map.move_to_end(fast_key)
+                            _result_cache.move_to_end(mapped_key)
+                            return _format_response_from_cached(
+                                cached_summary, cached_events, limit, eval_ref_time, served_from_cache=True
+                            )
+                    _fast_cache_key_map.pop(fast_key, None)
+
+    if (
+        evaluator is None
+        and type(satellite_service.capture_dataset_snapshot) is type(satellite_service.capture_dataset_snapshot_with_token)
+    ):
+        records_by_cat, warnings_by_cat, origins_by_cat, offline_mode, snap_token = (
+            satellite_service.capture_dataset_snapshot_with_token()
+        )
+        fast_key = (
+            (
+                ALGORITHM_VERSION,
+                snap_token,
+                cfg_sig,
+                mode.value,
+                start_utc,
+                horizon_hours,
+                step_seconds,
+                threshold_km,
+                target_norad_id,
+                norm_cat,
+                ref_time_mode,
+            )
+            if snap_token is not None
+            else None
+        )
+    else:
+        records_by_cat, warnings_by_cat, origins_by_cat, offline_mode = satellite_service.capture_dataset_snapshot()
+        fast_key = None
+    selected, pairs, available_count, filtered_out, snapshot_warnings, data_status, missing_required_cat = _select_objects_and_pairs(
+        mode, records_by_cat, warnings_by_cat, origins_by_cat, target_norad_id, norm_cat
+    )
+    dataset_id = _compute_dataset_id(selected)
+    metadata_digest = _build_metadata_digest(
+        origins_by_cat, snapshot_warnings, data_status, missing_required_cat, selected
+    )
+
+    coarse_times = orbit_service.generate_trajectory_timestamps(
+        start_time=start_utc,
+        duration_hours=horizon_hours,
+        step_seconds=step_seconds,
+    )
+    _compute_window_and_memory_budget(len(selected), len(pairs), len(coarse_times))
+
+    cache_key = _build_cache_key(
+        dataset_id,
+        mode,
+        start_utc,
+        horizon_hours,
+        step_seconds,
+        threshold_km,
+        target_norad_id,
+        norm_cat,
+        offline_mode,
+        ref_time_mode,
+        metadata_digest=metadata_digest,
+    )
+
+    if evaluator is not None:
+        if _shutdown_flag.is_set():
+            raise ScreeningOverloadError("Collision screening is shutting down.")
+        if not _capacity_semaphore.acquire(timeout=COLLISION_QUEUE_TIMEOUT_SECONDS):
+            raise ScreeningOverloadError(
+                "Collision screening capacity is temporarily exhausted; please retry shortly."
+            )
+        try:
+            summary, events, is_complete = _run_screening_core(
+                mode,
+                start_utc,
+                eval_ref_time,
+                ref_time_mode,
+                horizon_hours,
+                step_seconds,
+                threshold_km,
+                target_norad_id,
+                norm_cat,
+                selected,
+                pairs,
+                available_count,
+                filtered_out,
+                snapshot_warnings,
+                origins_by_cat,
+                data_status,
+                missing_required_cat,
+                offline_mode,
+                dataset_id,
+                evaluator=evaluator,
+                cancel_event=_shutdown_flag,
+            )
+            if is_complete:
+                with _cache_lock:
+                    _latest_completed_summary = summary
+                    _latest_completed_dataset_id = dataset_id
+                    _latest_completed_scope = (mode, target_norad_id, norm_cat)
+            return _format_response_from_cached(summary, events, limit, eval_ref_time, served_from_cache=False)
+        finally:
+            _capacity_semaphore.release()
+
+    if _shutdown_flag.is_set():
+        raise ScreeningOverloadError("Collision screening is shutting down.")
+
+    owned_slot: Optional[_InflightSlot] = None
+    existing_slot: Optional[_InflightSlot] = None
+    start_gen = 0
+
+    with _cache_lock:
+        if _shutdown_flag.is_set():
+            raise ScreeningOverloadError("Collision screening is shutting down.")
+        now_mono = time.monotonic()
+        cached = _result_cache.get(cache_key)
+        if cached is not None:
+            cached_at, cached_summary, cached_events, is_complete = cached
+            if is_complete and (now_mono - cached_at) <= COLLISION_RESULT_CACHE_TTL_SECONDS:
+                _result_cache.move_to_end(cache_key)
+                return _format_response_from_cached(
+                    cached_summary, cached_events, limit, eval_ref_time, served_from_cache=True
+                )
+            _result_cache.pop(cache_key, None)
+
+        existing_slot = _inflight_futures.get(cache_key)
+        if existing_slot is None:
+            owned_slot = _InflightSlot()
+            _inflight_futures[cache_key] = owned_slot
+            start_gen = _cache_generation
+
+    if existing_slot is not None:
+        if not existing_slot.done.wait(timeout=COLLISION_SCREENING_TIMEOUT_SECONDS + 5.0):
+            raise ScreeningOverloadError(
+                "Equivalent collision screening is still running; please retry shortly."
+            )
+        if existing_slot.error is not None:
+            raise existing_slot.error
+        assert existing_slot.result is not None
+        summary, events, _ = existing_slot.result
+        return _format_response_from_cached(summary, events, limit, eval_ref_time, served_from_cache=True)
+
+    assert owned_slot is not None
+    acquired = False
+    sem = _capacity_semaphore
+    try:
+        if _shutdown_flag.is_set():
+            raise ScreeningOverloadError("Collision screening is shutting down.")
+        acquired = sem.acquire(timeout=COLLISION_QUEUE_TIMEOUT_SECONDS)
+        if not acquired:
+            raise ScreeningOverloadError(
+                "Collision screening capacity is temporarily exhausted; please retry shortly."
+            )
+        if _shutdown_flag.is_set():
+            raise ScreeningOverloadError("Collision screening is shutting down.")
+
+        executor = _get_active_executor()
+        if _shutdown_flag.is_set():
+            raise ScreeningOverloadError("Collision screening is shutting down.")
+
+        def _worker_task() -> None:
+            global _latest_completed_summary, _latest_completed_dataset_id, _latest_completed_scope
+            try:
+                res = _run_screening_core(
+                    mode,
+                    start_utc,
+                    eval_ref_time,
+                    ref_time_mode,
+                    horizon_hours,
+                    step_seconds,
+                    threshold_km,
+                    target_norad_id,
+                    norm_cat,
+                    selected,
+                    pairs,
+                    available_count,
+                    filtered_out,
+                    snapshot_warnings,
+                    origins_by_cat,
+                    data_status,
+                    missing_required_cat,
+                    offline_mode,
+                    dataset_id,
+                    evaluator=None,
+                    cancel_event=_shutdown_flag,
+                )
+                summary, events, is_complete = res
+                if is_complete:
+                    with _cache_lock:
+                        if _cache_generation == start_gen:
+                            _result_cache[cache_key] = (time.monotonic(), summary, events, True)
+                            _result_cache.move_to_end(cache_key)
+                            while len(_result_cache) > COLLISION_RESULT_CACHE_MAX_SIZE:
+                                _result_cache.popitem(last=False)
+                            if fast_key is not None:
+                                _fast_cache_key_map[fast_key] = cache_key
+                                _fast_cache_key_map.move_to_end(fast_key)
+                                while len(_fast_cache_key_map) > COLLISION_RESULT_CACHE_MAX_SIZE * 4:
+                                    _fast_cache_key_map.popitem(last=False)
+                            _latest_completed_summary = summary
+                            _latest_completed_dataset_id = dataset_id
+                            _latest_completed_scope = (mode, target_norad_id, norm_cat)
+                owned_slot.result = res
+            except BaseException as exc:
+                owned_slot.error = exc
+            finally:
+                with _cache_lock:
+                    if _inflight_futures.get(cache_key) is owned_slot:
+                        _inflight_futures.pop(cache_key, None)
+                owned_slot.done.set()
+                sem.release()
+
+        executor.submit(_worker_task)
+    except BaseException as exc:
+        if acquired:
+            sem.release()
+        with _cache_lock:
+            if _inflight_futures.get(cache_key) is owned_slot:
+                _inflight_futures.pop(cache_key, None)
+        owned_slot.error = exc
+        owned_slot.done.set()
+        raise
+
+    if not owned_slot.done.wait(timeout=COLLISION_SCREENING_TIMEOUT_SECONDS + 5.0):
+        raise ScreeningOverloadError(
+            "Collision screening exceeded execution time budget; reduce horizon_hours or use a narrower mode."
+        )
+    if owned_slot.error is not None:
+        raise owned_slot.error
+    assert owned_slot.result is not None
+    summary, events, _ = owned_slot.result
+    return _format_response_from_cached(summary, events, limit, eval_ref_time, served_from_cache=False)
+
+
+def get_latest_summary() -> LatestCollisionSummaryResponse:
+    with _cache_lock:
+        summary = _latest_completed_summary
+        saved_dataset_id = _latest_completed_dataset_id
+        saved_scope = _latest_completed_scope
+
+    if summary is None or saved_scope is None:
+        return LatestCollisionSummaryResponse(
+            has_completed_screening=False,
+            is_based_on_older_dataset=False,
+            message="No completed collision screening has been run yet.",
+            summary=None,
+        )
+
+    mode, target_norad_id, norm_cat = saved_scope
+    records_by_cat: Dict[SatelliteCategory, List[SatelliteRecord]] = {}
+    origins_by_cat: Dict[SatelliteCategory, DataSourceStatus] = {}
+    warnings_by_cat: Dict[SatelliteCategory, List[str]] = {}
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        entry = satellite_service._cache[cat]
+        with entry.lock:
+            records_by_cat[cat] = list(entry.records)
+            origins_by_cat[cat] = entry.data_origin
+            warnings_by_cat[cat] = []
+
+    is_older = False
+    try:
+        selected, _, _, _, _, _, _ = _select_objects_and_pairs(
+            mode, records_by_cat, warnings_by_cat, origins_by_cat, target_norad_id, norm_cat
+        )
+        current_dataset_id = _compute_dataset_id(selected)
+        is_older = saved_dataset_id is not None and current_dataset_id != saved_dataset_id
+    except (ProviderUnavailableError, SatelliteNotFoundError, InvalidParametersError):
+        is_older = True
+
+    return LatestCollisionSummaryResponse(
+        has_completed_screening=True,
+        is_based_on_older_dataset=is_older,
+        message="Latest completed collision screening summary.",
+        summary=summary,
+    )

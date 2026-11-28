@@ -90,6 +90,7 @@ class _CacheEntry:
         self.last_error_warnings: List[str] = []
         self.last_success_warnings: List[str] = []
         self.refresh_in_progress: bool = False
+        self.generation: int = 0
 
     @property
     def is_expired(self) -> bool:
@@ -432,6 +433,7 @@ def load_persisted_cache() -> List[str]:
                         entry.records = []
                         entry.freshness = DataFreshness.UNKNOWN
                         entry.data_origin = DataSourceStatus.UNAVAILABLE
+                    entry.generation += 1
 
         _persisted_loaded = True
         return warnings
@@ -867,6 +869,7 @@ def _execute_fetch_and_persist(
         entry.cooldown_seconds = CELESTRAK_FAILURE_COOLDOWN_SECONDS
         entry.last_error_warnings = []
         entry.last_success_warnings = list(fetch_warnings)
+        entry.generation += 1
         db_warn = _save_category_success_to_db(category, entry)
         if db_warn:
             warnings.append(db_warn)
@@ -879,6 +882,7 @@ def _execute_fetch_and_persist(
         entry.freshness = DataFreshness.STALE
         if entry.data_origin != DataSourceStatus.DEMONSTRATION:
             entry.data_origin = DataSourceStatus.STALE
+        entry.generation += 1
         if not not_updated:
             warnings.append(
                 f"Could not refresh '{category.value}' data. "
@@ -1005,6 +1009,7 @@ def _refresh_category(
             entry.freshness = DataFreshness.STALE
             if entry.data_origin != DataSourceStatus.DEMONSTRATION:
                 entry.data_origin = DataSourceStatus.STALE
+            entry.generation += 1
             _trigger_background_refresh(category, fetcher)
             return list(entry.records), [
                 f"Returning stale cached '{category.value}' data from {entry.last_retrieved_at} while refreshing in background."
@@ -1176,6 +1181,96 @@ def get_shared_timescale():
     return _get_timescale()
 
 
+def _build_entry_token(entry: _CacheEntry) -> Tuple[Any, ...]:
+    recs = entry.records
+    edge = (
+        (recs[0].norad_cat_id, recs[0].epoch, recs[-1].norad_cat_id, recs[-1].epoch)
+        if recs
+        else ()
+    )
+    return (
+        entry.generation,
+        len(recs),
+        edge,
+        entry.data_origin.value,
+        entry.freshness.value,
+        entry.last_retrieved_at,
+        tuple(entry.last_error_warnings),
+        tuple(entry.last_success_warnings),
+    )
+
+
+def capture_dataset_snapshot() -> Tuple[
+    Dict[SatelliteCategory, List[SatelliteRecord]],
+    Dict[SatelliteCategory, List[str]],
+    Dict[SatelliteCategory, DataSourceStatus],
+    bool,
+]:
+    recs, warns, origins, offline, _ = capture_dataset_snapshot_with_token()
+    return recs, warns, origins, offline
+
+
+def capture_dataset_snapshot_with_token() -> Tuple[
+    Dict[SatelliteCategory, List[SatelliteRecord]],
+    Dict[SatelliteCategory, List[str]],
+    Dict[SatelliteCategory, DataSourceStatus],
+    bool,
+    Optional[Tuple[Any, ...]],
+]:
+    _ensure_persisted_loaded()
+    getters = {
+        SatelliteCategory.ISS: get_iss,
+        SatelliteCategory.STARLINK: get_starlink,
+        SatelliteCategory.DEBRIS: get_debris,
+    }
+    records_by_cat: Dict[SatelliteCategory, List[SatelliteRecord]] = {}
+    warnings_by_cat: Dict[SatelliteCategory, List[str]] = {}
+    origins_by_cat: Dict[SatelliteCategory, DataSourceStatus] = {}
+    offline = _is_offline_mode()
+    token_parts: List[Any] = [offline]
+    token_valid = True
+
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        recs, warns = getters[cat]()
+        entry = _cache[cat]
+        with entry.lock:
+            src_recs = entry.records if entry.records else recs
+            records_changed = len(src_recs) != len(recs) or (bool(src_recs) and bool(recs) and src_recs[0] != recs[0])
+            records_by_cat[cat] = [r.model_copy(deep=True) for r in src_recs]
+            if entry.data_origin == DataSourceStatus.LIVE and entry.freshness == DataFreshness.FRESH:
+                warnings_by_cat[cat] = list(entry.last_success_warnings)
+            elif records_changed:
+                warnings_by_cat[cat] = list(entry.last_error_warnings) + list(entry.last_success_warnings)
+            else:
+                warnings_by_cat[cat] = list(warns)
+            origins_by_cat[cat] = entry.data_origin
+            if not entry.records or (not offline and entry.is_expired):
+                token_valid = False
+            elif token_valid:
+                token_parts.append(_build_entry_token(entry))
+
+    return (
+        records_by_cat,
+        warnings_by_cat,
+        origins_by_cat,
+        offline,
+        tuple(token_parts) if token_valid else None,
+    )
+
+
+def get_dataset_cache_token() -> Optional[Tuple[Any, ...]]:
+    _ensure_persisted_loaded()
+    offline = _is_offline_mode()
+    parts: List[Any] = [offline]
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        entry = _cache[cat]
+        with entry.lock:
+            if not entry.records or (not offline and entry.is_expired):
+                return None
+            parts.append(_build_entry_token(entry))
+    return tuple(parts)
+
+
 def get_data_source_status(category: Optional[str] = None) -> str:
     if category:
         cat_map = {
@@ -1285,6 +1380,7 @@ def import_dataset(
             entry.cooldown_seconds = CELESTRAK_FAILURE_COOLDOWN_SECONDS
             entry.last_error_warnings = []
             entry.last_success_warnings = []
+            entry.generation += 1
             db_warn = _save_category_success_to_db(cat, entry)
             if db_warn:
                 warnings.append(db_warn)
@@ -1311,6 +1407,7 @@ def reset_cache(clear_persistent: bool = False) -> None:
             entry.last_error_warnings = []
             entry.last_success_warnings = []
             entry.refresh_in_progress = False
+            entry.generation += 1
     if clear_persistent:
         with _db_lock:
             db_path = _get_db_path()

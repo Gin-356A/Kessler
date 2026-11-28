@@ -81,6 +81,18 @@ def validate_config() -> None:
         raise ValueError("ORBIT_DEFAULT_STEP_SECONDS must be within [ORBIT_MIN_STEP_SECONDS, ORBIT_MAX_STEP_SECONDS]")
     if ORBIT_POSITIONS_DEFAULT_LIMIT > ORBIT_POSITIONS_MAX_LIMIT:
         raise ValueError("ORBIT_POSITIONS_DEFAULT_LIMIT cannot exceed ORBIT_POSITIONS_MAX_LIMIT")
+    if COLLISION_DEFAULT_HORIZON_HOURS > COLLISION_MAX_HORIZON_HOURS:
+        raise ValueError("COLLISION_DEFAULT_HORIZON_HOURS cannot exceed COLLISION_MAX_HORIZON_HOURS")
+    if COLLISION_MIN_STEP_SECONDS > COLLISION_MAX_STEP_SECONDS:
+        raise ValueError("COLLISION_MIN_STEP_SECONDS cannot exceed COLLISION_MAX_STEP_SECONDS")
+    if not (COLLISION_MIN_STEP_SECONDS <= COLLISION_DEFAULT_STEP_SECONDS <= COLLISION_MAX_STEP_SECONDS):
+        raise ValueError("COLLISION_DEFAULT_STEP_SECONDS must be within [COLLISION_MIN_STEP_SECONDS, COLLISION_MAX_STEP_SECONDS]")
+    if COLLISION_MIN_THRESHOLD_KM > COLLISION_MAX_THRESHOLD_KM:
+        raise ValueError("COLLISION_MIN_THRESHOLD_KM cannot exceed COLLISION_MAX_THRESHOLD_KM")
+    if not (COLLISION_MIN_THRESHOLD_KM <= COLLISION_DEFAULT_THRESHOLD_KM <= COLLISION_MAX_THRESHOLD_KM):
+        raise ValueError("COLLISION_DEFAULT_THRESHOLD_KM must be within [COLLISION_MIN_THRESHOLD_KM, COLLISION_MAX_THRESHOLD_KM]")
+    if COLLISION_DEFAULT_LIMIT > COLLISION_MAX_LIMIT:
+        raise ValueError("COLLISION_DEFAULT_LIMIT cannot exceed COLLISION_MAX_LIMIT")
 
 # ---------------------------------------------------------------------------
 # CelesTrak API
@@ -153,6 +165,91 @@ ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES: int = _parse_int_env(
 )
 ORBIT_BATCH_OBJECT_CHUNK_SIZE: int = _parse_int_env(
     "ORBIT_BATCH_OBJECT_CHUNK_SIZE", "100", minimum=1
+)
+
+COLLISION_DEFAULT_HORIZON_HOURS: float = _parse_float_env(
+    "COLLISION_DEFAULT_HORIZON_HOURS", "24", minimum=0.0, exclusive_min=True
+)
+COLLISION_MAX_HORIZON_HOURS: float = _parse_float_env(
+    "COLLISION_MAX_HORIZON_HOURS", "72", minimum=0.0, exclusive_min=True
+)
+COLLISION_DEFAULT_STEP_SECONDS: int = _parse_int_env(
+    "COLLISION_DEFAULT_STEP_SECONDS", "60", minimum=1
+)
+COLLISION_MIN_STEP_SECONDS: int = _parse_int_env(
+    "COLLISION_MIN_STEP_SECONDS", "10", minimum=1
+)
+COLLISION_MAX_STEP_SECONDS: int = _parse_int_env(
+    "COLLISION_MAX_STEP_SECONDS", "120", minimum=1
+)
+COLLISION_DEFAULT_THRESHOLD_KM: float = _parse_float_env(
+    "COLLISION_DEFAULT_THRESHOLD_KM", "15", minimum=0.0, exclusive_min=True
+)
+COLLISION_MIN_THRESHOLD_KM: float = _parse_float_env(
+    "COLLISION_MIN_THRESHOLD_KM", "0.1", minimum=0.0, exclusive_min=True
+)
+COLLISION_MAX_THRESHOLD_KM: float = _parse_float_env(
+    "COLLISION_MAX_THRESHOLD_KM", "100", minimum=0.0, exclusive_min=True
+)
+COLLISION_DEFAULT_LIMIT: int = _parse_int_env(
+    "COLLISION_DEFAULT_LIMIT", "100", minimum=1
+)
+COLLISION_MAX_LIMIT: int = _parse_int_env(
+    "COLLISION_MAX_LIMIT", "1000", minimum=1
+)
+COLLISION_TIME_BUCKET_SECONDS: int = _parse_int_env(
+    "COLLISION_TIME_BUCKET_SECONDS", "60", minimum=1
+)
+COLLISION_REFINE_TOLERANCE_SECONDS: float = _parse_float_env(
+    "COLLISION_REFINE_TOLERANCE_SECONDS", "0.005", minimum=0.0, exclusive_min=True
+)
+COLLISION_MAX_SUBDIVISION_DEPTH: int = _parse_int_env(
+    "COLLISION_MAX_SUBDIVISION_DEPTH", "10", minimum=1
+)
+COLLISION_MIN_SUBDIVISION_INTERVAL_SECONDS: float = _parse_float_env(
+    "COLLISION_MIN_SUBDIVISION_INTERVAL_SECONDS", "0.05", minimum=0.0, exclusive_min=True
+)
+COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING: int = _parse_int_env(
+    "COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING", "50000", minimum=100
+)
+COLLISION_MAX_OBJECTS: int = _parse_int_env(
+    "COLLISION_MAX_OBJECTS", "1000", minimum=2
+)
+COLLISION_MAX_PAIRS: int = _parse_int_env(
+    "COLLISION_MAX_PAIRS", "500000", minimum=1
+)
+COLLISION_MAX_COARSE_PAIR_INTERVALS: int = _parse_int_env(
+    "COLLISION_MAX_COARSE_PAIR_INTERVALS", "300000000", minimum=1000
+)
+COLLISION_MAX_CANDIDATE_INTERVALS: int = _parse_int_env(
+    "COLLISION_MAX_CANDIDATE_INTERVALS", "100000", minimum=100
+)
+COLLISION_MAX_CONCURRENT_SCREENINGS: int = _parse_int_env(
+    "COLLISION_MAX_CONCURRENT_SCREENINGS", "2", minimum=1
+)
+COLLISION_MAX_QUEUED_SCREENINGS: int = _parse_int_env(
+    "COLLISION_MAX_QUEUED_SCREENINGS", "4", minimum=0
+)
+COLLISION_QUEUE_TIMEOUT_SECONDS: float = _parse_float_env(
+    "COLLISION_QUEUE_TIMEOUT_SECONDS", "5.0", minimum=0.0, exclusive_min=True
+)
+COLLISION_SCREENING_TIMEOUT_SECONDS: float = _parse_float_env(
+    "COLLISION_SCREENING_TIMEOUT_SECONDS", "30.0", minimum=0.0, exclusive_min=True
+)
+COLLISION_RESULT_CACHE_MAX_SIZE: int = _parse_int_env(
+    "COLLISION_RESULT_CACHE_MAX_SIZE", "32", minimum=1
+)
+COLLISION_RESULT_CACHE_TTL_SECONDS: int = _parse_int_env(
+    "COLLISION_RESULT_CACHE_TTL_SECONDS", "300", minimum=1
+)
+COLLISION_MAX_STORED_EVENTS: int = _parse_int_env(
+    "COLLISION_MAX_STORED_EVENTS", "5000", minimum=1
+)
+COLLISION_PAIR_BATCH_SIZE: int = _parse_int_env(
+    "COLLISION_PAIR_BATCH_SIZE", "5000", minimum=100
+)
+COLLISION_MAX_TEMP_MEMORY_MB: float = _parse_float_env(
+    "COLLISION_MAX_TEMP_MEMORY_MB", "256.0", minimum=1.0
 )
 
 # ---------------------------------------------------------------------------
