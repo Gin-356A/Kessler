@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import API_VERSION
 from app.models.satellite import HealthResponse
+from app.routers.orbit_router import router as orbit_router
 from app.routers.satellite_router import router as satellite_router
 
 # ---------------------------------------------------------------------------
@@ -34,21 +35,34 @@ logger = logging.getLogger("kessler")
 async def lifespan(app: FastAPI):
     """Pre-load satellite data on startup so the first request is fast."""
     import os
-    if os.getenv("KESSLER_SKIP_PRELOAD") != "1":
-        logger.info("Kessler starting up — pre-loading satellite data …")
-        # Import here to avoid circular imports
-        from app.services import satellite_service
+    from app.services import satellite_service
 
-        # Trigger an initial data load (results are cached automatically)
-        records, warnings, _ = satellite_service.get_all_satellites()
-        logger.info("Pre-loaded %d satellite records.", len(records))
-        for w in warnings:
-            logger.warning("Startup warning: %s", w)
+    if os.getenv("KESSLER_SKIP_PRELOAD") != "1":
+        logger.info("Kessler starting up — loading persistent satellite cache …")
+        db_warnings = satellite_service.load_persisted_cache()
+        for w in db_warnings:
+            logger.warning("Persistent cache warning: %s", w)
+
+        summary = satellite_service.get_summary()
+        if summary["total_tracked"] > 0:
+            logger.info(
+                "Loaded %d persisted satellite records (status=%s).",
+                summary["total_tracked"],
+                satellite_service.get_data_source_status(),
+            )
+        elif not satellite_service._is_offline_mode():
+            records, warnings, _ = satellite_service.get_all_satellites()
+            logger.info("Pre-loaded %d satellite records.", len(records))
+            for w in warnings:
+                logger.warning("Startup warning: %s", w)
+        else:
+            logger.info("Offline mode active with no persisted satellite records.")
     else:
         logger.info("Kessler starting up — preload skipped (KESSLER_SKIP_PRELOAD=1).")
 
     yield  # application runs
 
+    satellite_service.shutdown_background_tasks()
     logger.info("Kessler shutting down.")
 
 
@@ -72,8 +86,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount the satellite router
+# Mount routers
 app.include_router(satellite_router)
+app.include_router(orbit_router)
 
 
 # ---------------------------------------------------------------------------

@@ -34,3 +34,12 @@ htmlcov/
 
 # Misc
 *.log
+
+# Persistent SQLite cache & local demo exports
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+backend/data/
+*.demo.json

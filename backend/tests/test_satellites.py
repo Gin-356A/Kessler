@@ -20,6 +20,7 @@ Run only live integration tests:
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch, MagicMock
 
@@ -100,11 +101,12 @@ def _mock_fetch_all(url: str) -> str:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _reset_cache():
+def _reset_cache(tmp_path):
     """Clear the in-memory cache before every test."""
-    satellite_service.reset_cache()
-    yield
-    satellite_service.reset_cache()
+    with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(tmp_path / "unit_cache.db")):
+        satellite_service.reset_cache()
+        yield
+        satellite_service.reset_cache()
 
 
 # TestClient with lifespan preload disabled via env var
@@ -470,6 +472,265 @@ class TestSummaryEndpoint:
         assert data["starlink_count"] == 1
         assert data["debris_count"] == 1
         assert data["last_retrieved_at"] is not None
+
+
+class TestHardenedProviderAndCSV:
+    def test_concurrent_category_requests_single_download(self):
+        calls = 0
+
+        def slow_fetch(url: str) -> str:
+            nonlocal calls
+            calls += 1
+            return SAMPLE_CSV
+
+        with patch("app.services.satellite_service._fetch_csv", side_effect=slow_fetch):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(lambda _: satellite_service.get_iss(), range(6)))
+
+        assert calls == 1
+        assert all(len(recs) == 1 for recs, _ in results)
+
+    def test_force_refresh_blocked_during_failure_cooldown(self):
+        calls = 0
+
+        def failing_fetch(url: str) -> str:
+            nonlocal calls
+            calls += 1
+            raise httpx.TimeoutException("timeout")
+
+        with patch("app.services.satellite_service._fetch_csv", side_effect=failing_fetch):
+            satellite_service.get_iss()
+            recs, warns = satellite_service.get_iss(force=True)
+
+        assert calls == 1
+        assert recs == []
+        assert any("cooldown" in w.lower() for w in warns)
+
+    def test_retry_after_respected_on_429(self):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 429
+        mock_resp.headers = {"Retry-After": "900"}
+        with patch(
+            "app.services.satellite_service._fetch_csv",
+            side_effect=httpx.HTTPStatusError(
+                "Too Many Requests", request=MagicMock(), response=mock_resp
+            ),
+        ):
+            _, warns = satellite_service.get_iss()
+
+        assert any("Retry-After: 900s" in w for w in warns)
+        assert satellite_service._cache[SatelliteCategory.ISS].cooldown_seconds >= 900
+
+    def test_debris_does_not_fallback_on_403_or_429(self):
+        for code in (403, 429):
+            satellite_service.reset_cache()
+            called_urls = []
+
+            def fail_with_code(url: str) -> str:
+                called_urls.append(url)
+                resp = MagicMock()
+                resp.status_code = code
+                resp.headers = {}
+                raise httpx.HTTPStatusError(f"HTTP {code}", request=MagicMock(), response=resp)
+
+            with patch("app.services.satellite_service._fetch_csv", side_effect=fail_with_code):
+                recs, _ = satellite_service.fetch_debris()
+
+            assert recs == []
+            assert len(called_urls) == 1
+
+    def test_non_finite_csv_and_non_positive_norad_id(self):
+        bad_csv = (
+            OMM_CSV_HEADER
+            + "ZERO_ID,1998-067A,2024-06-15T10:30:00.000000,15.5,0.001,51.6,290.1,123.4,200.9,0,U,0,999,45678,0.0001,0.0001,0\n"
+            + "NEG_ID,1998-067A,2024-06-15T10:30:00.000000,15.5,0.001,51.6,290.1,123.4,200.9,0,U,-5,999,45678,0.0001,0.0001,0\n"
+            + "NAN_SAT,1998-067A,2024-06-15T10:30:00.000000,15.5,NaN,inf,290.1,123.4,200.9,0,U,25544,999,45678,0.0001,0.0001,0\n"
+        )
+        records, warnings = satellite_service._parse_csv(bad_csv, SatelliteCategory.ISS, "test")
+        assert len(records) == 1
+        assert records[0].norad_cat_id == 25544
+        assert records[0].eccentricity is None
+        assert records[0].inclination is None
+        assert records[0].skyfield_valid is False
+        assert any("non-finite" in w.lower() for w in warnings)
+
+    def test_duplicate_norad_ids_resolved_by_latest_epoch(self):
+        dup_csv = (
+            OMM_CSV_HEADER
+            + "ISS (ZARYA),1998-067A,2024-06-14T10:30:00.000000,15.49,0.0006,51.64,290.1,123.4,200.9,0,U,25544,999,45678,0.00003,0.0001,0\n"
+            + "ISS (ZARYA),1998-067A,2024-06-15T10:30:00.000000,15.50,0.0006,51.64,290.1,123.4,200.9,0,U,25544,999,45679,0.00003,0.0001,0\n"
+        )
+        records, warnings = satellite_service._parse_csv(dup_csv, SatelliteCategory.ISS, "test")
+        assert len(records) == 1
+        assert records[0].epoch == "2024-06-15T10:30:00.000000"
+        assert any("duplicate norad_cat_id" in w.lower() for w in warnings)
+
+    def test_success_warnings_preserved_across_cached_hits(self):
+        rows = [
+            f"STARLINK-{i},2019-074A,2024-06-15T08:00:00.000000,15.063,0.00015,53.05,100.0,80.0,280.0,0,U,{44700 + i},999,12345,0.00022,0,0"
+            for i in range(15)
+        ]
+        big_starlink = OMM_CSV_HEADER + "\n".join(rows) + "\n"
+        with patch("app.services.satellite_service._fetch_csv", return_value=big_starlink):
+            recs1, warns1 = satellite_service.get_starlink()
+            recs2, warns2 = satellite_service.get_starlink()
+
+        assert len(recs1) == 10
+        assert len(recs2) == 10
+        assert any("trimmed" in w.lower() for w in warns1)
+        assert warns2 == warns1
+
+
+class TestPersistentSQLiteCache:
+    def test_save_and_restore_across_simulated_restart(self, tmp_path):
+        db_file = tmp_path / "kessler_test.db"
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(db_file)):
+            with patch("app.services.satellite_service._fetch_csv", side_effect=_mock_fetch_all):
+                recs, _, _ = satellite_service.get_all_satellites()
+                assert len(recs) == 3
+                original_retrieved = satellite_service.get_last_retrieved_at()
+
+            satellite_service.reset_cache(clear_persistent=False)
+            assert satellite_service.get_summary()["total_tracked"] == 0
+
+            warns = satellite_service.load_persisted_cache()
+            assert warns == []
+            assert satellite_service.get_summary()["total_tracked"] == 3
+            assert satellite_service.get_last_retrieved_at() == original_retrieved
+            restored_iss = satellite_service.get_satellite_by_norad_id(25544)
+            assert restored_iss is not None
+            assert restored_iss.epoch == "2024-06-15T10:30:00.000000"
+            assert satellite_service.get_data_source_status("iss") == "persisted"
+
+    def test_refresh_interval_and_cooldown_persist_across_restarts(self, tmp_path):
+        db_file = tmp_path / "kessler_cooldown.db"
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(db_file)):
+            with patch("app.services.satellite_service._fetch_csv", return_value=SAMPLE_CSV):
+                satellite_service.get_iss()
+
+            mock_resp = MagicMock()
+            mock_resp.status_code = 429
+            mock_resp.headers = {"Retry-After": "600"}
+            with patch(
+                "app.services.satellite_service._fetch_csv",
+                side_effect=httpx.HTTPStatusError("429", request=MagicMock(), response=mock_resp),
+            ):
+                satellite_service.get_starlink()
+
+            satellite_service.reset_cache(clear_persistent=False)
+            satellite_service.load_persisted_cache()
+
+            calls = 0
+
+            def should_not_call(url: str) -> str:
+                nonlocal calls
+                calls += 1
+                return SAMPLE_CSV
+
+            with patch("app.services.satellite_service._fetch_csv", side_effect=should_not_call):
+                iss_recs, iss_warns = satellite_service.get_iss(force=True)
+                starlink_recs, starlink_warns = satellite_service.get_starlink(force=True)
+
+            assert calls == 0
+            assert len(iss_recs) == 1
+            assert any("minimum" in w.lower() for w in iss_warns)
+            assert starlink_recs == []
+            assert any("cooldown" in w.lower() for w in starlink_warns)
+
+    def test_non_blocking_background_refresh_and_failed_refresh_preserves_db(self, tmp_path):
+        db_file = tmp_path / "kessler_bg.db"
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(db_file)):
+            with patch("app.services.satellite_service._fetch_csv", return_value=SAMPLE_CSV):
+                satellite_service.get_iss()
+
+            entry = satellite_service._cache[SatelliteCategory.ISS]
+            entry.last_retrieved_at = datetime.now(timezone.utc) - timedelta(hours=3)
+
+            for code in (403, 429, 503):
+                entry.last_failed_at = None
+                resp_obj = MagicMock()
+                resp_obj.status_code = code
+                resp_obj.headers = {}
+                with patch(
+                    "app.services.satellite_service._fetch_csv",
+                    side_effect=httpx.HTTPStatusError(f"HTTP {code}", request=MagicMock(), response=resp_obj),
+                ):
+                    recs, warns = satellite_service.get_iss()
+                    satellite_service.shutdown_background_tasks(timeout_seconds=2.0)
+                    satellite_service._shutdown_event.clear()
+
+                assert len(recs) == 1
+                assert recs[0].norad_cat_id == 25544
+                assert any("stale" in w.lower() for w in warns)
+
+            satellite_service.reset_cache(clear_persistent=False)
+            satellite_service.load_persisted_cache()
+            assert satellite_service.get_summary()["iss_count"] == 1
+
+    def test_celestrak_not_updated_retains_cache(self, tmp_path):
+        db_file = tmp_path / "kessler_not_updated.db"
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(db_file)):
+            with patch("app.services.satellite_service._fetch_csv", return_value=SAMPLE_CSV):
+                satellite_service.get_iss()
+
+            entry = satellite_service._cache[SatelliteCategory.ISS]
+            entry.last_retrieved_at = datetime.now(timezone.utc) - timedelta(hours=3)
+            with patch(
+                "app.services.satellite_service._fetch_csv",
+                return_value="GP data has not updated since last query",
+            ):
+                recs, warns = satellite_service.get_iss(force=True)
+            assert len(recs) == 1
+            assert any("not updated" in w.lower() for w in warns)
+
+    def test_corrupt_db_and_storage_failure_handled_gracefully(self, tmp_path):
+        corrupt_db = tmp_path / "corrupt.db"
+        corrupt_db.write_bytes(b"this is not a valid sqlite database")
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(corrupt_db)):
+            warns = satellite_service.load_persisted_cache()
+            assert any("could not be read" in w.lower() for w in warns)
+
+        bad_path = tmp_path / "as_file_not_dir"
+        bad_path.write_text("blocker", encoding="utf-8")
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(bad_path / "sub.db")):
+            with patch("app.services.satellite_service._fetch_csv", return_value=SAMPLE_CSV):
+                recs, warns = satellite_service.get_iss()
+            assert len(recs) == 1
+            assert any("persistent cache save error" in w.lower() for w in warns)
+
+    def test_export_import_and_offline_demonstration_mode(self, tmp_path):
+        db_file = tmp_path / "kessler_demo.db"
+        export_file = tmp_path / "demo_snapshot.json"
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(db_file)):
+            with patch("app.services.satellite_service._fetch_csv", side_effect=_mock_fetch_all):
+                satellite_service.get_all_satellites()
+            exported = satellite_service.export_dataset(export_file)
+            assert exported["total_records"] == 3
+
+            satellite_service.reset_cache(clear_persistent=True)
+            imported_count, import_warns = satellite_service.import_dataset(export_file, mark_as_demonstration=True)
+            assert imported_count == 3
+            assert import_warns == []
+            assert satellite_service.get_data_source_status() == "demonstration"
+
+            with patch.object(satellite_service, "KESSLER_OFFLINE_MODE", True):
+                with patch("app.services.satellite_service._fetch_csv", side_effect=AssertionError("Network disabled")):
+                    resp = client.get("/api/satellites")
+                    assert resp.status_code == 200
+                    data = resp.json()
+                    assert data["total"] == 3
+                    assert data["offline_mode"] is True
+                    assert data["data_source_status"] == "demonstration"
+                    assert any("offline mode" in w.lower() for w in data["warnings"])
+
+    def test_missing_cache_in_offline_mode(self, tmp_path):
+        db_file = tmp_path / "empty_offline.db"
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(db_file)):
+            with patch.object(satellite_service, "KESSLER_OFFLINE_MODE", True):
+                with patch("app.services.satellite_service._fetch_csv", side_effect=AssertionError("Network disabled")):
+                    recs, warns, _ = satellite_service.get_all_satellites()
+                    assert recs == []
+                    assert any("offline mode" in w.lower() for w in warns)
 
 
 # ---------------------------------------------------------------------------

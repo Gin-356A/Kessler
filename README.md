@@ -46,13 +46,28 @@ uvicorn app.main:app --reload
 | GET | `/api/satellites` | List satellites (optional: `?category=iss&limit=10`) |
 | GET | `/api/satellites/summary` | Dataset summary |
 | GET | `/api/satellites/{norad_id}` | Satellite by NORAD ID |
+| GET | `/api/orbits/positions` | Estimated GCRS & WGS84 positions (`?category=&limit=&at=`) |
+| GET | `/api/orbits/{norad_id}/position` | Single satellite position & velocity (`?at=`) |
+| GET | `/api/orbits/{norad_id}/trajectory` | Future SGP4 trajectory (`?duration_hours=24&step_seconds=60`) |
 
 ## Running Tests
 
 ```powershell
-# From the backend directory with venv activated
-pytest tests/ -v
+# Offline regression suite (mocked HTTP, real Skyfield/SGP4 math)
+python -m pytest tests/ -v -m "not live"
+
+# Coordinated live CelesTrak integration test
+python -m pytest tests/test_orbits.py -v -m live -s
 ```
+
+## Orbital Propagation & Reliability (Step 2)
+
+- **Cache & Provider Protections**: Per-category `RLock` synchronization with **persistent SQLite caching** (`KESSLER_CACHE_DB_PATH=data/kessler_cache.db`) preserves orbital records, retrieval timestamps, refresh intervals, and failure cooldowns across restarts. Enforces a 2-hour (`CACHE_DURATION_SECONDS >= 7200`) minimum refresh interval and failure cooldown (`CELESTRAK_FAILURE_COOLDOWN_SECONDS=300`, respecting `Retry-After` headers). Expired cached data is served immediately without blocking while a background refresh runs; failed or "not updated" refreshes retain existing records.
+- **Offline Demonstration Mode**: Set `KESSLER_OFFLINE_MODE=1` (and optionally `KESSLER_DEMO_REFERENCE_TIME=2026-11-27T15:15:00Z`) to run completely offline from persisted or imported (`export_dataset` / `import_dataset`) datasets without contacting CelesTrak. API responses expose `data_source_status` (`live`, `persisted`, `stale`, `demonstration`, `unavailable`), `offline_mode`, and `reference_time_mode`.
+- **API Behavior**: `/api/orbits/*` endpoints return GCRS Cartesian positions (`km`), GCRS velocities (`km/s`), and WGS84 geodetic coordinates (`latitude_deg`, `longitude_deg`, `altitude_km`). Returns `404` when an object is confirmed untracked, `422` for invalid parameters or known-object propagation failures, and `503` when incomplete/unavailable provider data prevents lookup or propagation.
+- **Orbital Element Age**: `orbital_epoch` (explicit UTC), `retrieved_at`, and `calculation_timestamp_utc` remain distinct. Elements older than `ORBIT_EPOCH_AGE_WARNING_DAYS` (default `7` days, a development heuristic) at either end of a prediction window emit accuracy warnings.
+- **Batch Propagation & Memory Budget**: `orbit_service.propagate_batch()` returns `(N, T, 3)` GCRS position/velocity arrays, `(N, T)` boolean validity masks, and aligned per-object reliability metadata. `ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES` (`500,000`) bounds single-batch memory. Because 593 objects × 1,441 timestamps (24h @ 60s) = `854,513` samples exceeds `500,000`, Step 3 should slice the 24-hour window into bounded time windows (`<= 500,000 / N` timestamps per batch) with a small overlapping boundary window (e.g. `1–2` steps) so every object pair shares identical timestamps and no boundary encounter is missed.
+- **Scientific Disclaimer**: Kessler uses public CelesTrak GP elements and SGP4 propagation for preliminary screening and hackathon demonstrations. It is **not** an operationally certified collision-avoidance system.
 
 ## Project Structure
 

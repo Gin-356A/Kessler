@@ -1,0 +1,23 @@
+STEP - 1
+
+Kessler is currently reading real orbital data about satellites and space debris revolving around Earth from CelesTrak.
+
+Data		  Meaning		Example						
+Object name			ISS (ZARYA)				Name of the satellite
+NORAD ID			25544					Unique identification number
+Epoch				27 Nov 2026				Reference time of orbital data
+Inclination			51.64°					Tilt of the orbit
+Eccentricity			0.0006					Shape of the orbit
+Mean motion			15.5					Revolutions around Earth per day
+BSTAR				0.0001					Atmospheric drag parameter
+Mean anomaly			200°					Parameter describing progress along the orbit
+
+Why CelesTrak?
+
+CelesTrak is a publicly accessible platform that provides orbital information about satellites, rocket bodies and space debris. Its free and no API key easy to intregate with HTTPX
+
+In Step 1, we collected orbital data. In Step 2, we will use that data to predict future satellite positions and detect potentially dangerous close approaches.
+
+
+
+

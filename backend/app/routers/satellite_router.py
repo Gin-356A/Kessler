@@ -38,6 +38,8 @@ def get_summary():
     summary = satellite_service.get_summary()
     return SatelliteSummaryResponse(
         **summary,
+        data_source_status=satellite_service.get_data_source_status(),
+        offline_mode=satellite_service._is_offline_mode(),
         warnings=all_warnings,
     )
 
@@ -80,6 +82,8 @@ def list_satellites(
         satellites=records,
         last_retrieved_at=satellite_service.get_last_retrieved_at(),
         cache_status=freshness,
+        data_source_status=satellite_service.get_data_source_status(category=category),
+        offline_mode=satellite_service._is_offline_mode(),
         warnings=warnings,
     )
 

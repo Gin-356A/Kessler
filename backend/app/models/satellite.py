@@ -31,6 +31,14 @@ class DataFreshness(str, Enum):
     UNKNOWN = "unknown"   # First load / no timestamp available
 
 
+class DataSourceStatus(str, Enum):
+    LIVE = "live"
+    PERSISTED = "persisted"
+    STALE = "stale"
+    DEMONSTRATION = "demonstration"
+    UNAVAILABLE = "unavailable"
+
+
 # ---------------------------------------------------------------------------
 # Core satellite model
 # ---------------------------------------------------------------------------
@@ -151,6 +159,14 @@ class SatelliteListResponse(BaseModel):
         default=DataFreshness.UNKNOWN,
         description="Overall freshness of the returned dataset",
     )
+    data_source_status: str = Field(
+        default="unknown",
+        description="Origin status: live, persisted, stale, demonstration, or unavailable",
+    )
+    offline_mode: bool = Field(
+        default=False,
+        description="Whether offline demonstration mode is active",
+    )
     warnings: list[str] = Field(
         default_factory=list,
         description="Any data-source or staleness warnings",
@@ -164,6 +180,8 @@ class SatelliteSummaryResponse(BaseModel):
     starlink_count: int
     debris_count: int
     last_retrieved_at: Optional[datetime] = None
+    data_source_status: str = "unknown"
+    offline_mode: bool = False
     warnings: list[str] = Field(default_factory=list)
 
 

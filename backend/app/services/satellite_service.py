@@ -16,8 +16,14 @@ Key design decisions
 
 import csv
 import io
+import json
 import logging
+import math
+import sqlite3
+import threading
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
@@ -27,12 +33,16 @@ from skyfield.api import EarthSatellite, load as sf_load
 from app.config import (
     CACHE_DURATION_SECONDS,
     CELESTRAK_BASE_URL,
+    CELESTRAK_FAILURE_COOLDOWN_SECONDS,
     ISS_NORAD_ID,
+    KESSLER_CACHE_DB_PATH,
+    KESSLER_OFFLINE_MODE,
     REQUEST_TIMEOUT_SECONDS,
     STARLINK_SAMPLE_SIZE,
 )
 from app.models.satellite import (
     DataFreshness,
+    DataSourceStatus,
     SatelliteCategory,
     SatelliteRecord,
 )
@@ -70,9 +80,16 @@ class _CacheEntry:
     """Holds cached satellite records for a single category."""
 
     def __init__(self) -> None:
+        self.lock = threading.RLock()
         self.records: List[SatelliteRecord] = []
         self.last_retrieved_at: Optional[datetime] = None
         self.freshness: DataFreshness = DataFreshness.UNKNOWN
+        self.data_origin: DataSourceStatus = DataSourceStatus.UNAVAILABLE
+        self.last_failed_at: Optional[datetime] = None
+        self.cooldown_seconds: int = CELESTRAK_FAILURE_COOLDOWN_SECONDS
+        self.last_error_warnings: List[str] = []
+        self.last_success_warnings: List[str] = []
+        self.refresh_in_progress: bool = False
 
     @property
     def is_expired(self) -> bool:
@@ -87,13 +104,342 @@ class _CacheEntry:
             return float("inf")
         return (datetime.now(timezone.utc) - self.last_retrieved_at).total_seconds()
 
+    @property
+    def in_failure_cooldown(self) -> bool:
+        if self.last_failed_at is None or self.cooldown_seconds <= 0:
+            return False
+        elapsed = (datetime.now(timezone.utc) - self.last_failed_at).total_seconds()
+        return elapsed < self.cooldown_seconds
 
-# One cache entry per satellite category
+
 _cache: Dict[SatelliteCategory, _CacheEntry] = {
     SatelliteCategory.ISS: _CacheEntry(),
     SatelliteCategory.STARLINK: _CacheEntry(),
     SatelliteCategory.DEBRIS: _CacheEntry(),
 }
+
+_db_lock = threading.RLock()
+_persisted_loaded = False
+_refresh_threads: Dict[SatelliteCategory, threading.Thread] = {}
+_shutdown_event = threading.Event()
+
+
+def _get_db_path() -> Path:
+    return Path(KESSLER_CACHE_DB_PATH)
+
+
+def _is_offline_mode() -> bool:
+    return bool(KESSLER_OFFLINE_MODE)
+
+
+def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
+    if not raw:
+        return None
+    cleaned = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _init_db(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS category_state (
+            category TEXT PRIMARY KEY,
+            last_retrieved_at TEXT,
+            last_failed_at TEXT,
+            cooldown_seconds INTEGER NOT NULL DEFAULT 300,
+            freshness TEXT NOT NULL DEFAULT 'unknown',
+            data_origin TEXT NOT NULL DEFAULT 'unavailable',
+            last_error_warnings_json TEXT NOT NULL DEFAULT '[]',
+            last_success_warnings_json TEXT NOT NULL DEFAULT '[]'
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS satellite_records (
+            category TEXT NOT NULL,
+            norad_cat_id INTEGER NOT NULL,
+            object_name TEXT NOT NULL,
+            object_id TEXT,
+            epoch TEXT,
+            inclination REAL,
+            eccentricity REAL,
+            ra_of_asc_node REAL,
+            arg_of_pericenter REAL,
+            mean_anomaly REAL,
+            mean_motion REAL,
+            bstar REAL,
+            retrieved_at TEXT NOT NULL,
+            source_provider TEXT NOT NULL,
+            source_category TEXT NOT NULL,
+            freshness TEXT NOT NULL,
+            skyfield_valid INTEGER NOT NULL,
+            raw_omm_json TEXT NOT NULL,
+            row_order INTEGER NOT NULL,
+            PRIMARY KEY (category, norad_cat_id)
+        )
+        """
+    )
+
+
+def _open_db() -> sqlite3.Connection:
+    db_path = _get_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    _init_db(conn)
+    return conn
+
+
+def _save_category_success_to_db(category: SatelliteCategory, entry: _CacheEntry) -> Optional[str]:
+    with _db_lock:
+        try:
+            conn = _open_db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "DELETE FROM satellite_records WHERE category = ?",
+                    (category.value,),
+                )
+                for idx, rec in enumerate(entry.records):
+                    conn.execute(
+                        """
+                        INSERT INTO satellite_records (
+                            category, norad_cat_id, object_name, object_id, epoch,
+                            inclination, eccentricity, ra_of_asc_node, arg_of_pericenter,
+                            mean_anomaly, mean_motion, bstar, retrieved_at,
+                            source_provider, source_category, freshness, skyfield_valid,
+                            raw_omm_json, row_order
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            category.value,
+                            rec.norad_cat_id,
+                            rec.object_name,
+                            rec.object_id,
+                            rec.epoch,
+                            rec.inclination,
+                            rec.eccentricity,
+                            rec.ra_of_asc_node,
+                            rec.arg_of_pericenter,
+                            rec.mean_anomaly,
+                            rec.mean_motion,
+                            rec.bstar,
+                            rec.retrieved_at.astimezone(timezone.utc).isoformat(),
+                            rec.source_provider,
+                            rec.source_category,
+                            rec.freshness.value,
+                            1 if rec.skyfield_valid else 0,
+                            json.dumps(rec.raw_omm),
+                            idx,
+                        ),
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO category_state (
+                        category, last_retrieved_at, last_failed_at, cooldown_seconds,
+                        freshness, data_origin, last_error_warnings_json, last_success_warnings_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(category) DO UPDATE SET
+                        last_retrieved_at = excluded.last_retrieved_at,
+                        last_failed_at = excluded.last_failed_at,
+                        cooldown_seconds = excluded.cooldown_seconds,
+                        freshness = excluded.freshness,
+                        data_origin = excluded.data_origin,
+                        last_error_warnings_json = excluded.last_error_warnings_json,
+                        last_success_warnings_json = excluded.last_success_warnings_json
+                    """,
+                    (
+                        category.value,
+                        entry.last_retrieved_at.astimezone(timezone.utc).isoformat()
+                        if entry.last_retrieved_at
+                        else None,
+                        None,
+                        entry.cooldown_seconds,
+                        entry.freshness.value,
+                        entry.data_origin.value,
+                        "[]",
+                        json.dumps(entry.last_success_warnings),
+                    ),
+                )
+                conn.commit()
+                return None
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
+            logger.warning("SQLite save failed for '%s': %s", category.value, exc)
+            return f"Persistent cache save error for '{category.value}': {exc}"
+
+
+def _save_category_failure_to_db(category: SatelliteCategory, entry: _CacheEntry) -> Optional[str]:
+    with _db_lock:
+        try:
+            conn = _open_db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                if entry.records:
+                    conn.execute(
+                        "UPDATE satellite_records SET freshness = ? WHERE category = ?",
+                        (entry.freshness.value, category.value),
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO category_state (
+                        category, last_retrieved_at, last_failed_at, cooldown_seconds,
+                        freshness, data_origin, last_error_warnings_json, last_success_warnings_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(category) DO UPDATE SET
+                        last_failed_at = excluded.last_failed_at,
+                        cooldown_seconds = excluded.cooldown_seconds,
+                        freshness = excluded.freshness,
+                        data_origin = excluded.data_origin,
+                        last_error_warnings_json = excluded.last_error_warnings_json
+                    """,
+                    (
+                        category.value,
+                        entry.last_retrieved_at.astimezone(timezone.utc).isoformat()
+                        if entry.last_retrieved_at
+                        else None,
+                        entry.last_failed_at.astimezone(timezone.utc).isoformat()
+                        if entry.last_failed_at
+                        else None,
+                        entry.cooldown_seconds,
+                        entry.freshness.value,
+                        entry.data_origin.value,
+                        json.dumps(entry.last_error_warnings),
+                        json.dumps(entry.last_success_warnings),
+                    ),
+                )
+                conn.commit()
+                return None
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
+            logger.warning("SQLite failure-state save failed for '%s': %s", category.value, exc)
+            return f"Persistent cache state error for '{category.value}': {exc}"
+
+
+def load_persisted_cache() -> List[str]:
+    global _persisted_loaded
+    warnings: List[str] = []
+    with _db_lock:
+        db_path = _get_db_path()
+        if not db_path.exists():
+            _persisted_loaded = True
+            return warnings
+        try:
+            conn = _open_db()
+            try:
+                state_rows = {
+                    row["category"]: row
+                    for row in conn.execute("SELECT * FROM category_state").fetchall()
+                }
+                rec_rows_by_cat: Dict[str, List[sqlite3.Row]] = {
+                    cat.value: [] for cat in SatelliteCategory
+                }
+                for row in conn.execute(
+                    "SELECT * FROM satellite_records ORDER BY category, row_order ASC"
+                ).fetchall():
+                    if row["category"] in rec_rows_by_cat:
+                        rec_rows_by_cat[row["category"]].append(row)
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as exc:
+            _persisted_loaded = True
+            logger.warning("SQLite cache load failed (%s): %s", db_path, exc)
+            warnings.append(f"Persistent cache database could not be read: {exc}")
+            return warnings
+
+        for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+            entry = _cache[cat]
+            with entry.lock:
+                st = state_rows.get(cat.value)
+                loaded_records: List[SatelliteRecord] = []
+                for row in rec_rows_by_cat.get(cat.value, []):
+                    try:
+                        raw_omm = json.loads(row["raw_omm_json"])
+                        retrieved_dt = _parse_iso_utc(row["retrieved_at"])
+                        if retrieved_dt is None:
+                            raise ValueError("Missing retrieved_at")
+                        loaded_records.append(
+                            SatelliteRecord(
+                                object_name=row["object_name"],
+                                norad_cat_id=row["norad_cat_id"],
+                                object_id=row["object_id"],
+                                category=cat,
+                                epoch=row["epoch"],
+                                inclination=row["inclination"],
+                                eccentricity=row["eccentricity"],
+                                ra_of_asc_node=row["ra_of_asc_node"],
+                                arg_of_pericenter=row["arg_of_pericenter"],
+                                mean_anomaly=row["mean_anomaly"],
+                                mean_motion=row["mean_motion"],
+                                bstar=row["bstar"],
+                                retrieved_at=retrieved_dt,
+                                source_provider=row["source_provider"],
+                                source_category=row["source_category"],
+                                freshness=DataFreshness(row["freshness"]),
+                                skyfield_valid=bool(row["skyfield_valid"]),
+                                raw_omm=raw_omm,
+                            )
+                        )
+                    except Exception as exc:
+                        warnings.append(
+                            f"Skipped corrupt persisted record in '{cat.value}': {exc}"
+                        )
+
+                if st is not None:
+                    entry.last_retrieved_at = _parse_iso_utc(st["last_retrieved_at"])
+                    entry.last_failed_at = _parse_iso_utc(st["last_failed_at"])
+                    entry.cooldown_seconds = int(st["cooldown_seconds"])
+                    try:
+                        entry.last_error_warnings = json.loads(st["last_error_warnings_json"])
+                    except Exception:
+                        entry.last_error_warnings = []
+                    try:
+                        entry.last_success_warnings = json.loads(st["last_success_warnings_json"])
+                    except Exception:
+                        entry.last_success_warnings = []
+                    try:
+                        saved_origin = DataSourceStatus(st["data_origin"])
+                    except ValueError:
+                        saved_origin = DataSourceStatus.PERSISTED
+
+                    if loaded_records:
+                        entry.records = loaded_records
+                        if saved_origin == DataSourceStatus.DEMONSTRATION:
+                            entry.data_origin = DataSourceStatus.DEMONSTRATION
+                            entry.freshness = (
+                                DataFreshness.STALE if entry.is_expired else DataFreshness.FRESH
+                            )
+                        elif entry.is_expired:
+                            entry.data_origin = DataSourceStatus.STALE
+                            entry.freshness = DataFreshness.STALE
+                            entry.records = [
+                                r.model_copy(update={"freshness": DataFreshness.STALE})
+                                for r in entry.records
+                            ]
+                        else:
+                            entry.data_origin = DataSourceStatus.PERSISTED
+                            entry.freshness = DataFreshness.FRESH
+                    else:
+                        entry.records = []
+                        entry.freshness = DataFreshness.UNKNOWN
+                        entry.data_origin = DataSourceStatus.UNAVAILABLE
+
+        _persisted_loaded = True
+        return warnings
+
+
+def _ensure_persisted_loaded() -> None:
+    if not _persisted_loaded:
+        load_persisted_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -108,13 +454,16 @@ def _build_url(params: Dict[str, str]) -> str:
 
 # Cached Skyfield builtin timescale (avoids repeated initialization or network calls)
 _timescale = None
+_timescale_lock = threading.Lock()
 
 
 def _get_timescale():
     """Return a cached Skyfield builtin timescale."""
     global _timescale
     if _timescale is None:
-        _timescale = sf_load.timescale(builtin=True)
+        with _timescale_lock:
+            if _timescale is None:
+                _timescale = sf_load.timescale(builtin=True)
     return _timescale
 
 
@@ -127,7 +476,22 @@ def validate_skyfield_omm(raw_omm: Dict[str, Any]) -> Tuple[bool, Optional[str]]
     """
     try:
         ts = _get_timescale()
-        EarthSatellite.from_omm(ts, raw_omm)
+        sat = EarthSatellite.from_omm(ts, raw_omm)
+        if not all(
+            math.isfinite(val)
+            for val in (
+                sat.model.ecco,
+                sat.model.inclo,
+                sat.model.nodeo,
+                sat.model.argpo,
+                sat.model.mo,
+                sat.model.no_kozai,
+                sat.model.bstar,
+                sat.model.ndot,
+                sat.model.nddot,
+            )
+        ):
+            return False, "Non-finite orbital element in OMM record."
         return True, None
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
@@ -149,6 +513,8 @@ def _fetch_csv(url: str) -> str:
     }
     with httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS) as client:
         response = client.get(url, headers=headers, follow_redirects=True)
+        if response.status_code == 304:
+            return "__CELESTRAK_NOT_UPDATED__"
         response.raise_for_status()
         return response.text
 
@@ -162,9 +528,27 @@ def _safe_float(value: Optional[str]) -> Optional[float]:
     if value is None or value.strip() == "":
         return None
     try:
-        return float(value)
+        parsed = float(value)
     except (ValueError, TypeError):
         return None
+    if not math.isfinite(parsed):
+        return None
+    return parsed
+
+
+def _parse_epoch_for_dedup(epoch_str: Optional[str]) -> Optional[datetime]:
+    if not epoch_str:
+        return None
+    cleaned = epoch_str.strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _safe_int(value: Optional[str]) -> Optional[int]:
@@ -213,17 +597,37 @@ def _parse_csv(
         )
         return records, warnings
 
+    records_by_id: Dict[int, SatelliteRecord] = {}
+    ordered_ids: List[int] = []
+    numeric_fields = (
+        "INCLINATION",
+        "ECCENTRICITY",
+        "RA_OF_ASC_NODE",
+        "ARG_OF_PERICENTER",
+        "MEAN_ANOMALY",
+        "MEAN_MOTION",
+        "BSTAR",
+    )
+
     for row_num, row in enumerate(reader, start=1):
         # --- Required fields ------------------------------------------------
         object_name = (row.get("OBJECT_NAME") or "").strip()
         norad_id = _safe_int(row.get("NORAD_CAT_ID"))
 
-        if not object_name or norad_id is None:
+        if not object_name or norad_id is None or norad_id <= 0:
             warnings.append(
                 f"Row {row_num} in '{source_category}' skipped: "
-                f"missing OBJECT_NAME or NORAD_CAT_ID."
+                f"missing OBJECT_NAME or invalid NORAD_CAT_ID."
             )
             continue
+
+        for field_name in numeric_fields:
+            raw_val = row.get(field_name)
+            if raw_val is not None and raw_val.strip() != "" and _safe_float(raw_val) is None:
+                warnings.append(
+                    f"Row {row_num} ({object_name}, NORAD {norad_id}) in '{source_category}' "
+                    f"has invalid or non-finite {field_name}: {raw_val!r}."
+                )
 
         # --- Build the record & check Skyfield OMM compatibility -----------
         raw_omm = dict(row)
@@ -255,11 +659,28 @@ def _parse_csv(
                 skyfield_valid=sf_valid,
                 raw_omm=raw_omm,  # preserve the full OMM row for Skyfield
             )
-            records.append(record)
+            if norad_id in records_by_id:
+                existing = records_by_id[norad_id]
+                existing_epoch = _parse_epoch_for_dedup(existing.epoch)
+                candidate_epoch = _parse_epoch_for_dedup(record.epoch)
+                replace_existing = (
+                    existing_epoch is None
+                    or (candidate_epoch is not None and candidate_epoch >= existing_epoch)
+                )
+                if replace_existing:
+                    records_by_id[norad_id] = record
+                warnings.append(
+                    f"Duplicate NORAD_CAT_ID {norad_id} in '{source_category}' resolved deterministically by latest epoch."
+                )
+            else:
+                records_by_id[norad_id] = record
+                ordered_ids.append(norad_id)
         except Exception as exc:
             warnings.append(
                 f"Row {row_num} in '{source_category}' failed validation: {exc}"
             )
+
+    records = [records_by_id[nid] for nid in ordered_ids]
 
     if not records:
         warnings.append(f"No valid records parsed from '{source_category}' CSV.")
@@ -271,42 +692,110 @@ def _parse_csv(
 # Public API — data fetching per category
 # ---------------------------------------------------------------------------
 
+def _parse_retry_after(response: httpx.Response) -> Optional[int]:
+    header_val = response.headers.get("Retry-After") if hasattr(response, "headers") and response.headers else None
+    if not header_val:
+        return None
+    stripped = header_val.strip()
+    if stripped.isdigit():
+        return max(0, int(stripped))
+    try:
+        target_dt = parsedate_to_datetime(stripped)
+        if target_dt.tzinfo is None:
+            target_dt = target_dt.replace(tzinfo=timezone.utc)
+        delta = (target_dt.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds()
+        return max(0, int(math.ceil(delta)))
+    except Exception:
+        return None
+
+
+def _fetch_and_parse_with_meta(
+    url: str,
+    category: SatelliteCategory,
+    source_category: str,
+) -> Tuple[List[SatelliteRecord], List[str], bool, Optional[int], bool]:
+    warnings: List[str] = []
+    try:
+        csv_text = _fetch_csv(url)
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        retry_after = _parse_retry_after(exc.response)
+        allow_fallback = False
+        if code == 404:
+            warnings.append(f"CelesTrak returned 404 for '{source_category}' — resource not found.")
+            allow_fallback = True
+        elif code == 403:
+            warnings.append(f"CelesTrak returned 403 for '{source_category}' — access forbidden.")
+        elif code == 429:
+            msg = f"CelesTrak returned 429 for '{source_category}' — too many requests."
+            if retry_after is not None:
+                msg += f" Retry-After: {retry_after}s."
+            warnings.append(msg)
+        elif code >= 500:
+            msg = f"CelesTrak server error ({code}) for '{source_category}'."
+            if retry_after is not None:
+                msg += f" Retry-After: {retry_after}s."
+            warnings.append(msg)
+        else:
+            warnings.append(f"HTTP {code} from CelesTrak for '{source_category}'.")
+        return [], warnings, allow_fallback, retry_after, False
+    except httpx.TimeoutException:
+        warnings.append(f"Request timed out for '{source_category}'.")
+        return [], warnings, False, None, False
+    except httpx.RequestError as exc:
+        warnings.append(f"Network error fetching '{source_category}': {exc}")
+        return [], warnings, False, None, False
+
+    lowered = csv_text.strip().lower()
+    if (
+        csv_text == "__CELESTRAK_NOT_UPDATED__"
+        or "not updated" in lowered
+        or "already up to date" in lowered
+    ):
+        warnings.append(
+            f"CelesTrak reported data for '{source_category}' has not updated; retaining cached records."
+        )
+        return [], warnings, False, None, True
+
+    records, parse_warnings = _parse_csv(csv_text, category, source_category)
+    return records, parse_warnings, len(records) == 0, None, False
+
+
 def _fetch_and_parse(
     url: str,
     category: SatelliteCategory,
     source_category: str,
 ) -> Tuple[List[SatelliteRecord], List[str]]:
     """Fetch CSV from *url*, parse it, and return (records, warnings)."""
-    warnings: List[str] = []
-    try:
-        csv_text = _fetch_csv(url)
-    except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
-        if code == 404:
-            warnings.append(f"CelesTrak returned 404 for '{source_category}' — resource not found.")
-        elif code == 403:
-            warnings.append(f"CelesTrak returned 403 for '{source_category}' — access forbidden (rate-limited?).")
-        elif code == 429:
-            warnings.append(f"CelesTrak returned 429 for '{source_category}' — too many requests.")
-        elif code >= 500:
-            warnings.append(f"CelesTrak server error ({code}) for '{source_category}'.")
-        else:
-            warnings.append(f"HTTP {code} from CelesTrak for '{source_category}'.")
-        return [], warnings
-    except httpx.TimeoutException:
-        warnings.append(f"Request timed out for '{source_category}'.")
-        return [], warnings
-    except httpx.RequestError as exc:
-        warnings.append(f"Network error fetching '{source_category}': {exc}")
-        return [], warnings
+    records, warnings, _, _, _ = _fetch_and_parse_with_meta(url, category, source_category)
+    return records, warnings
 
-    return _parse_csv(csv_text, category, source_category)
+
+def _fetch_iss_with_meta() -> Tuple[List[SatelliteRecord], List[str], Optional[int], bool]:
+    url = _build_url({"CATNR": str(ISS_NORAD_ID), "FORMAT": "CSV"})
+    records, warnings, _, retry_after, not_updated = _fetch_and_parse_with_meta(
+        url, SatelliteCategory.ISS, f"CATNR_{ISS_NORAD_ID}"
+    )
+    return records, warnings, retry_after, not_updated
 
 
 def fetch_iss() -> Tuple[List[SatelliteRecord], List[str]]:
     """Fetch the ISS record from CelesTrak by catalog number."""
-    url = _build_url({"CATNR": str(ISS_NORAD_ID), "FORMAT": "CSV"})
-    return _fetch_and_parse(url, SatelliteCategory.ISS, f"CATNR_{ISS_NORAD_ID}")
+    records, warnings, _, _ = _fetch_iss_with_meta()
+    return records, warnings
+
+
+def _fetch_starlink_with_meta() -> Tuple[List[SatelliteRecord], List[str], Optional[int], bool]:
+    url = _build_url({"GROUP": "starlink", "FORMAT": "CSV"})
+    records, warnings, _, retry_after, not_updated = _fetch_and_parse_with_meta(
+        url, SatelliteCategory.STARLINK, "GROUP_starlink"
+    )
+    if len(records) > STARLINK_SAMPLE_SIZE:
+        records = records[:STARLINK_SAMPLE_SIZE]
+        warnings.append(
+            f"Starlink dataset trimmed to {STARLINK_SAMPLE_SIZE} representative records."
+        )
+    return records, warnings, retry_after, not_updated
 
 
 def fetch_starlink() -> Tuple[List[SatelliteRecord], List[str]]:
@@ -316,16 +805,23 @@ def fetch_starlink() -> Tuple[List[SatelliteRecord], List[str]]:
     CelesTrak does not support a server-side limit for group queries,
     so we download the full group once and select a local sample.
     """
-    url = _build_url({"GROUP": "starlink", "FORMAT": "CSV"})
-    records, warnings = _fetch_and_parse(url, SatelliteCategory.STARLINK, "GROUP_starlink")
-
-    # Keep only a small sample for development
-    if len(records) > STARLINK_SAMPLE_SIZE:
-        records = records[:STARLINK_SAMPLE_SIZE]
-        warnings.append(
-            f"Starlink dataset trimmed to {STARLINK_SAMPLE_SIZE} representative records."
-        )
+    records, warnings, _, _ = _fetch_starlink_with_meta()
     return records, warnings
+
+
+def _fetch_debris_with_meta() -> Tuple[List[SatelliteRecord], List[str], Optional[int], bool]:
+    group_url = _build_url({"GROUP": "cosmos-2251-debris", "FORMAT": "CSV"})
+    records, warnings, allow_fallback, retry_after, not_updated = _fetch_and_parse_with_meta(
+        group_url, SatelliteCategory.DEBRIS, "GROUP_cosmos-2251-debris"
+    )
+    if records or not allow_fallback:
+        return records, warnings, retry_after, not_updated
+
+    name_url = _build_url({"NAME": "COSMOS 2251 DEB", "FORMAT": "CSV"})
+    fallback_records, fallback_warnings, _, fallback_retry, fb_not_updated = _fetch_and_parse_with_meta(
+        name_url, SatelliteCategory.DEBRIS, "NAME_COSMOS_2251_DEB"
+    )
+    return fallback_records, warnings + fallback_warnings, fallback_retry, fb_not_updated
 
 
 def fetch_debris() -> Tuple[List[SatelliteRecord], List[str]]:
@@ -336,24 +832,119 @@ def fetch_debris() -> Tuple[List[SatelliteRecord], List[str]]:
     back to ``NAME=COSMOS 2251 DEB`` if the group query returns no records.
     Each fragment is a real catalogued object — we never invent NORAD IDs.
     """
-    group_url = _build_url({"GROUP": "cosmos-2251-debris", "FORMAT": "CSV"})
-    records, warnings = _fetch_and_parse(
-        group_url, SatelliteCategory.DEBRIS, "GROUP_cosmos-2251-debris"
-    )
-    if records:
-        return records, warnings
-
-    # Fall back to documented NAME query if the group was unavailable or empty
-    name_url = _build_url({"NAME": "COSMOS 2251 DEB", "FORMAT": "CSV"})
-    fallback_records, fallback_warnings = _fetch_and_parse(
-        name_url, SatelliteCategory.DEBRIS, "NAME_COSMOS_2251_DEB"
-    )
-    return fallback_records, warnings + fallback_warnings
+    records, warnings, _, _ = _fetch_debris_with_meta()
+    return records, warnings
 
 
 # ---------------------------------------------------------------------------
 # Cache-aware public functions
 # ---------------------------------------------------------------------------
+
+def _execute_fetch_and_persist(
+    category: SatelliteCategory,
+    fetcher,
+    entry: _CacheEntry,
+) -> Tuple[List[SatelliteRecord], List[str]]:
+    warnings: List[str] = []
+    result = fetcher()
+    if len(result) == 4:
+        records, fetch_warnings, retry_after, not_updated = result
+    elif len(result) == 3:
+        records, fetch_warnings, retry_after = result
+        not_updated = False
+    else:
+        records, fetch_warnings = result
+        retry_after = None
+        not_updated = False
+    warnings.extend(fetch_warnings)
+
+    if records:
+        entry.records = list(records)
+        entry.last_retrieved_at = datetime.now(timezone.utc)
+        entry.freshness = DataFreshness.FRESH
+        entry.data_origin = DataSourceStatus.LIVE
+        entry.last_failed_at = None
+        entry.cooldown_seconds = CELESTRAK_FAILURE_COOLDOWN_SECONDS
+        entry.last_error_warnings = []
+        entry.last_success_warnings = list(fetch_warnings)
+        db_warn = _save_category_success_to_db(category, entry)
+        if db_warn:
+            warnings.append(db_warn)
+    elif entry.records:
+        stale_records = [
+            rec.model_copy(update={"freshness": DataFreshness.STALE})
+            for rec in entry.records
+        ]
+        entry.records = stale_records
+        entry.freshness = DataFreshness.STALE
+        if entry.data_origin != DataSourceStatus.DEMONSTRATION:
+            entry.data_origin = DataSourceStatus.STALE
+        if not not_updated:
+            warnings.append(
+                f"Could not refresh '{category.value}' data. "
+                f"Returning stale cached data from {entry.last_retrieved_at}."
+            )
+        entry.last_failed_at = datetime.now(timezone.utc)
+        entry.cooldown_seconds = max(
+            CELESTRAK_FAILURE_COOLDOWN_SECONDS,
+            retry_after or 0,
+        )
+        entry.last_error_warnings = list(warnings)
+        db_warn = _save_category_failure_to_db(category, entry)
+        if db_warn:
+            warnings.append(db_warn)
+    else:
+        entry.data_origin = DataSourceStatus.UNAVAILABLE
+        entry.last_failed_at = datetime.now(timezone.utc)
+        entry.cooldown_seconds = max(
+            CELESTRAK_FAILURE_COOLDOWN_SECONDS,
+            retry_after or 0,
+        )
+        entry.last_error_warnings = list(warnings)
+        db_warn = _save_category_failure_to_db(category, entry)
+        if db_warn:
+            warnings.append(db_warn)
+
+    return list(entry.records), warnings
+
+
+def _trigger_background_refresh(category: SatelliteCategory, fetcher) -> None:
+    entry = _cache[category]
+    if _shutdown_event.is_set() or _is_offline_mode():
+        return
+    with entry.lock:
+        if entry.refresh_in_progress:
+            return
+        entry.refresh_in_progress = True
+
+    def _worker() -> None:
+        try:
+            if _shutdown_event.is_set() or _is_offline_mode():
+                return
+            with entry.lock:
+                if not entry.is_expired or entry.in_failure_cooldown:
+                    return
+                _execute_fetch_and_persist(category, fetcher, entry)
+        finally:
+            with entry.lock:
+                entry.refresh_in_progress = False
+
+    thread = threading.Thread(
+        target=_worker,
+        name=f"kessler-refresh-{category.value}",
+        daemon=True,
+    )
+    _refresh_threads[category] = thread
+    thread.start()
+
+
+def shutdown_background_tasks(timeout_seconds: float = 5.0) -> None:
+    _shutdown_event.set()
+    for cat, thread in list(_refresh_threads.items()):
+        if thread.is_alive():
+            thread.join(timeout=timeout_seconds)
+        _refresh_threads.pop(cat, None)
+
 
 def _refresh_category(
     category: SatelliteCategory,
@@ -366,62 +957,75 @@ def _refresh_category(
     Parameters
     ----------
     category : SatelliteCategory
-    fetcher  : callable returning (records, warnings)
+    fetcher  : callable returning (records, warnings) or (records, warnings, retry_after)
     force    : if True, bypass the cache — but still respect the 2-hour floor.
     """
+    _ensure_persisted_loaded()
     entry = _cache[category]
-    warnings: List[str] = []
+    with entry.lock:
+        if _is_offline_mode():
+            if entry.records:
+                origin_label = (
+                    "demonstration"
+                    if entry.data_origin == DataSourceStatus.DEMONSTRATION
+                    else "offline cached"
+                )
+                return list(entry.records), [
+                    f"Offline mode active: serving {origin_label} '{category.value}' data without external requests."
+                ] + list(entry.last_success_warnings)
+            return [], [
+                f"Offline mode active and no persisted '{category.value}' records are available."
+            ]
 
-    # Respect the minimum refresh interval even on forced refresh
-    if force and entry.last_retrieved_at is not None:
-        if entry.age_seconds < CACHE_DURATION_SECONDS:
-            warnings.append(
-                f"Manual refresh blocked: minimum {CACHE_DURATION_SECONDS}s interval "
-                f"not elapsed ({int(entry.age_seconds)}s since last fetch). "
-                f"Returning cached data."
+        if force and entry.last_retrieved_at is not None:
+            if entry.age_seconds < CACHE_DURATION_SECONDS:
+                return list(entry.records), [
+                    f"Manual refresh blocked: minimum {CACHE_DURATION_SECONDS}s interval "
+                    f"not elapsed ({int(entry.age_seconds)}s since last fetch). "
+                    f"Returning cached data."
+                ] + list(entry.last_success_warnings)
+
+        if not force and not entry.is_expired and entry.records:
+            return list(entry.records), list(entry.last_success_warnings)
+
+        if entry.in_failure_cooldown:
+            cooldown_warnings = list(entry.last_error_warnings)
+            cooldown_warnings.append(
+                f"Skipping immediate CelesTrak retry for '{category.value}' "
+                f"(failure cooldown active for {entry.cooldown_seconds}s)."
             )
-            return entry.records, warnings
+            return list(entry.records), cooldown_warnings
 
-    # Return cache if still fresh and not forced
-    if not force and not entry.is_expired and entry.records:
-        return entry.records, []
+        if not force and entry.records:
+            stale_records = [
+                rec.model_copy(update={"freshness": DataFreshness.STALE})
+                for rec in entry.records
+            ]
+            entry.records = stale_records
+            entry.freshness = DataFreshness.STALE
+            if entry.data_origin != DataSourceStatus.DEMONSTRATION:
+                entry.data_origin = DataSourceStatus.STALE
+            _trigger_background_refresh(category, fetcher)
+            return list(entry.records), [
+                f"Returning stale cached '{category.value}' data from {entry.last_retrieved_at} while refreshing in background."
+            ] + list(entry.last_success_warnings)
 
-    # Attempt to fetch new data
-    records, fetch_warnings = fetcher()
-    warnings.extend(fetch_warnings)
-
-    if records:
-        # Successful fetch — update cache
-        entry.records = records
-        entry.last_retrieved_at = datetime.now(timezone.utc)
-        entry.freshness = DataFreshness.FRESH
-    elif entry.records:
-        # Fetch failed but we have stale data — serve it with a warning
-        entry.freshness = DataFreshness.STALE
-        for rec in entry.records:
-            rec.freshness = DataFreshness.STALE
-        warnings.append(
-            f"Could not refresh '{category.value}' data. "
-            f"Returning stale cached data from {entry.last_retrieved_at}."
-        )
-    # else: no cached data and fetch failed — warnings already explain why
-
-    return entry.records, warnings
+        return _execute_fetch_and_persist(category, fetcher, entry)
 
 
 def get_iss(force: bool = False) -> Tuple[List[SatelliteRecord], List[str]]:
     """Return ISS records (from cache or freshly fetched)."""
-    return _refresh_category(SatelliteCategory.ISS, fetch_iss, force)
+    return _refresh_category(SatelliteCategory.ISS, _fetch_iss_with_meta, force)
 
 
 def get_starlink(force: bool = False) -> Tuple[List[SatelliteRecord], List[str]]:
     """Return Starlink sample records."""
-    return _refresh_category(SatelliteCategory.STARLINK, fetch_starlink, force)
+    return _refresh_category(SatelliteCategory.STARLINK, _fetch_starlink_with_meta, force)
 
 
 def get_debris(force: bool = False) -> Tuple[List[SatelliteRecord], List[str]]:
     """Return Cosmos 2251 debris records."""
-    return _refresh_category(SatelliteCategory.DEBRIS, fetch_debris, force)
+    return _refresh_category(SatelliteCategory.DEBRIS, _fetch_debris_with_meta, force)
 
 
 def get_all_satellites(
@@ -481,47 +1085,235 @@ def get_satellite_by_norad_id(norad_id: int) -> Optional[SatelliteRecord]:
 
     Returns None if not found (caller should trigger a 404).
     """
-    for entry in _cache.values():
-        for rec in entry.records:
-            if rec.norad_cat_id == norad_id:
-                return rec
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        entry = _cache[cat]
+        with entry.lock:
+            for rec in entry.records:
+                if rec.norad_cat_id == norad_id:
+                    return rec
     return None
+
+
+def find_satellite_by_norad_id_targeted(
+    norad_id: int,
+) -> Tuple[Optional[SatelliteRecord], List[str], bool]:
+    getters = {
+        SatelliteCategory.ISS: get_iss,
+        SatelliteCategory.STARLINK: get_starlink,
+        SatelliteCategory.DEBRIS: get_debris,
+    }
+
+    if norad_id == ISS_NORAD_ID:
+        recs, warns = get_iss()
+        for rec in recs:
+            if rec.norad_cat_id == norad_id:
+                return rec, warns, True
+        return None, warns, bool(recs)
+
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        entry = _cache[cat]
+        with entry.lock:
+            cached_hit = any(r.norad_cat_id == norad_id for r in entry.records)
+        if cached_hit:
+            recs, warns = getters[cat]()
+            for rec in recs:
+                if rec.norad_cat_id == norad_id:
+                    return rec, warns, True
+
+    all_warnings: List[str] = []
+    all_categories_populated = True
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        recs, warns = getters[cat]()
+        if not recs:
+            all_categories_populated = False
+            all_warnings.extend(warns)
+            continue
+        for rec in recs:
+            if rec.norad_cat_id == norad_id:
+                return rec, warns, True
+
+    return None, all_warnings, all_categories_populated
 
 
 def get_summary() -> dict:
     """Return a summary dict of all cached data."""
-    iss_recs = _cache[SatelliteCategory.ISS].records
-    starlink_recs = _cache[SatelliteCategory.STARLINK].records
-    debris_recs = _cache[SatelliteCategory.DEBRIS].records
+    counts: Dict[SatelliteCategory, int] = {}
+    timestamps: List[datetime] = []
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        entry = _cache[cat]
+        with entry.lock:
+            counts[cat] = len(entry.records)
+            if entry.last_retrieved_at is not None:
+                timestamps.append(entry.last_retrieved_at)
 
-    # Find the most recent retrieval timestamp across categories
-    timestamps = [
-        e.last_retrieved_at
-        for e in _cache.values()
-        if e.last_retrieved_at is not None
-    ]
     last_retrieved = max(timestamps) if timestamps else None
+    iss_count = counts[SatelliteCategory.ISS]
+    starlink_count = counts[SatelliteCategory.STARLINK]
+    debris_count = counts[SatelliteCategory.DEBRIS]
 
     return {
-        "total_tracked": len(iss_recs) + len(starlink_recs) + len(debris_recs),
-        "iss_count": len(iss_recs),
-        "starlink_count": len(starlink_recs),
-        "debris_count": len(debris_recs),
+        "total_tracked": iss_count + starlink_count + debris_count,
+        "iss_count": iss_count,
+        "starlink_count": starlink_count,
+        "debris_count": debris_count,
         "last_retrieved_at": last_retrieved,
     }
 
 
 def get_last_retrieved_at() -> Optional[datetime]:
     """Return the most recent retrieval timestamp across all categories."""
-    timestamps = [
-        e.last_retrieved_at for e in _cache.values() if e.last_retrieved_at is not None
-    ]
+    timestamps: List[datetime] = []
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        entry = _cache[cat]
+        with entry.lock:
+            if entry.last_retrieved_at is not None:
+                timestamps.append(entry.last_retrieved_at)
     return max(timestamps) if timestamps else None
 
 
-def reset_cache() -> None:
+def get_shared_timescale():
+    """Return the shared Skyfield builtin timescale."""
+    return _get_timescale()
+
+
+def get_data_source_status(category: Optional[str] = None) -> str:
+    if category:
+        cat_map = {
+            "iss": SatelliteCategory.ISS,
+            "starlink": SatelliteCategory.STARLINK,
+            "debris": SatelliteCategory.DEBRIS,
+        }
+        cat = cat_map.get(category.lower())
+        if cat is None:
+            return DataSourceStatus.UNAVAILABLE.value
+        with _cache[cat].lock:
+            return _cache[cat].data_origin.value
+
+    origins = []
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        with _cache[cat].lock:
+            if _cache[cat].records:
+                origins.append(_cache[cat].data_origin)
+    if not origins:
+        return DataSourceStatus.UNAVAILABLE.value
+    for priority in (
+        DataSourceStatus.DEMONSTRATION,
+        DataSourceStatus.STALE,
+        DataSourceStatus.PERSISTED,
+        DataSourceStatus.LIVE,
+    ):
+        if priority in origins:
+            return priority.value
+    return DataSourceStatus.UNAVAILABLE.value
+
+
+def export_dataset(export_path: str | Path) -> Dict[str, Any]:
+    _ensure_persisted_loaded()
+    out_path = Path(export_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    categories_payload: Dict[str, Any] = {}
+    total_records = 0
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        entry = _cache[cat]
+        with entry.lock:
+            serialized_recs = [rec.model_dump(mode="json") for rec in entry.records]
+            total_records += len(serialized_recs)
+            categories_payload[cat.value] = {
+                "last_retrieved_at": entry.last_retrieved_at.astimezone(timezone.utc).isoformat()
+                if entry.last_retrieved_at
+                else None,
+                "freshness": entry.freshness.value,
+                "data_origin": entry.data_origin.value,
+                "records": serialized_recs,
+            }
+    payload = {
+        "schema_version": "1.0",
+        "exported_at_utc": datetime.now(timezone.utc).isoformat(),
+        "total_records": total_records,
+        "categories": categories_payload,
+    }
+    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return {"path": str(out_path), "total_records": total_records}
+
+
+def import_dataset(
+    import_path: str | Path,
+    mark_as_demonstration: bool = True,
+) -> Tuple[int, List[str]]:
+    in_path = Path(import_path)
+    raw = json.loads(in_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or "categories" not in raw:
+        raise ValueError("Invalid dataset export format: missing 'categories'.")
+
+    categories_data = raw["categories"]
+    total_imported = 0
+    warnings: List[str] = []
+
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        cat_block = categories_data.get(cat.value)
+        if not cat_block:
+            continue
+        raw_records = cat_block.get("records", [])
+        validated_records: List[SatelliteRecord] = []
+        for idx, item in enumerate(raw_records, start=1):
+            rec = SatelliteRecord.model_validate(item)
+            if rec.category != cat:
+                raise ValueError(f"Record {idx} category mismatch in '{cat.value}'.")
+            sf_valid, sf_err = validate_skyfield_omm(rec.raw_omm)
+            if not sf_valid:
+                warnings.append(
+                    f"Imported record NORAD {rec.norad_cat_id} failed Skyfield validation: {sf_err}"
+                )
+            rec = rec.model_copy(update={"skyfield_valid": sf_valid})
+            validated_records.append(rec)
+
+        entry = _cache[cat]
+        with entry.lock:
+            entry.records = validated_records
+            entry.last_retrieved_at = _parse_iso_utc(cat_block.get("last_retrieved_at"))
+            if entry.last_retrieved_at is None and validated_records:
+                entry.last_retrieved_at = max(r.retrieved_at for r in validated_records)
+            entry.freshness = (
+                DataFreshness.STALE if entry.is_expired else DataFreshness.FRESH
+            )
+            entry.data_origin = (
+                DataSourceStatus.DEMONSTRATION
+                if mark_as_demonstration
+                else DataSourceStatus.PERSISTED
+            )
+            entry.last_failed_at = None
+            entry.cooldown_seconds = CELESTRAK_FAILURE_COOLDOWN_SECONDS
+            entry.last_error_warnings = []
+            entry.last_success_warnings = []
+            db_warn = _save_category_success_to_db(cat, entry)
+            if db_warn:
+                warnings.append(db_warn)
+        total_imported += len(validated_records)
+
+    global _persisted_loaded
+    _persisted_loaded = True
+    return total_imported, warnings
+
+
+def reset_cache(clear_persistent: bool = False) -> None:
     """Clear all cached data.  Useful for testing."""
-    for entry in _cache.values():
-        entry.records = []
-        entry.last_retrieved_at = None
-        entry.freshness = DataFreshness.UNKNOWN
+    global _persisted_loaded
+    _shutdown_event.clear()
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        entry = _cache[cat]
+        with entry.lock:
+            entry.records = []
+            entry.last_retrieved_at = None
+            entry.freshness = DataFreshness.UNKNOWN
+            entry.data_origin = DataSourceStatus.UNAVAILABLE
+            entry.last_failed_at = None
+            entry.cooldown_seconds = CELESTRAK_FAILURE_COOLDOWN_SECONDS
+            entry.last_error_warnings = []
+            entry.last_success_warnings = []
+            entry.refresh_in_progress = False
+    if clear_persistent:
+        with _db_lock:
+            db_path = _get_db_path()
+            if db_path.exists():
+                db_path.unlink(missing_ok=True)
+    _persisted_loaded = True
