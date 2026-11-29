@@ -48,11 +48,13 @@ def _isolated_maneuver_env(tmp_path):
     with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(tmp_path / "maneuver_test.db")):
         satellite_service.reset_cache()
         collision_service.clear_collision_cache()
+        collision_service.ensure_collision_executor()
         maneuver_service.clear_maneuver_cache()
         maneuver_service.reset_concurrency_stats()
         yield
         satellite_service.reset_cache()
         collision_service.clear_collision_cache()
+        collision_service.ensure_collision_executor()
         maneuver_service.clear_maneuver_cache()
         maneuver_service.reset_concurrency_stats()
 

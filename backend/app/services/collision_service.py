@@ -169,15 +169,17 @@ _lease_to_snapshot: Dict[str, Tuple[str, str]] = {}
 def ensure_collision_executor() -> ThreadPoolExecutor:
     global _executor, _capacity_semaphore
     with _executor_lock:
-        _shutdown_flag.clear()
-        if _executor is None:
-            _executor = ThreadPoolExecutor(
+        if _executor is None or getattr(_executor, "_shutdown", False):
+            new_ex = ThreadPoolExecutor(
                 max_workers=COLLISION_MAX_CONCURRENT_SCREENINGS,
                 thread_name_prefix="kessler-collision",
             )
-            _capacity_semaphore = threading.BoundedSemaphore(
+            new_sem = threading.BoundedSemaphore(
                 COLLISION_MAX_CONCURRENT_SCREENINGS + COLLISION_MAX_QUEUED_SCREENINGS
             )
+            _executor = new_ex
+            _capacity_semaphore = new_sem
+        _shutdown_flag.clear()
         return _executor
 
 

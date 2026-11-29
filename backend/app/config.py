@@ -503,4 +503,76 @@ API_VERSION: str = os.getenv("API_VERSION", "0.1.0")
 # ISS NORAD catalog number
 ISS_NORAD_ID: int = 25544
 
+KB_BASE_DIR: str = os.getenv(
+    "KB_BASE_DIR",
+    os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(__file__)), "knowledge_base")),
+)
+KB_SOURCES_PATH: str = os.getenv("KB_SOURCES_PATH", os.path.join(KB_BASE_DIR, "sources.json"))
+KB_RAW_DIR: str = os.getenv("KB_RAW_DIR", os.path.join(KB_BASE_DIR, "raw"))
+KB_MANIFEST_PATH: str = os.getenv("KB_MANIFEST_PATH", os.path.join(KB_BASE_DIR, "manifest.json"))
+KB_CONNECT_TIMEOUT_SECONDS: float = _parse_float_env("KB_CONNECT_TIMEOUT_SECONDS", "10.0", minimum=1.0)
+KB_READ_TIMEOUT_SECONDS: float = _parse_float_env("KB_READ_TIMEOUT_SECONDS", "30.0", minimum=1.0)
+KB_MAX_RETRIES: int = _parse_int_env("KB_MAX_RETRIES", "2", minimum=0)
+KB_MAX_DOWNLOAD_BYTES: int = _parse_int_env("KB_MAX_DOWNLOAD_BYTES", str(50 * 1024 * 1024), minimum=1024)
+KB_MAX_HTML_CHAPTERS: int = _parse_int_env("KB_MAX_HTML_CHAPTERS", "25", minimum=1)
+KB_PROCESSED_DIR: str = os.getenv("KB_PROCESSED_DIR", os.path.join(KB_BASE_DIR, "processed"))
+KB_TOKENIZER_DIR: str = os.getenv("KB_TOKENIZER_DIR", os.path.join(KB_BASE_DIR, "tokenizer"))
+KB_EMBEDDING_MODEL_ID: str = os.getenv("KB_EMBEDDING_MODEL_ID", "BAAI/bge-small-en-v1.5")
+KB_EMBEDDING_MODEL_REVISION: str = os.getenv(
+    "KB_EMBEDDING_MODEL_REVISION", "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+)
+KB_EMBEDDING_MAX_TOKENS: int = _parse_int_env("KB_EMBEDDING_MAX_TOKENS", "512", minimum=64)
+KB_CHUNK_PREFERRED_TOKENS: int = _parse_int_env("KB_CHUNK_PREFERRED_TOKENS", "300", minimum=16)
+KB_CHUNK_HARD_MAX_TOKENS: int = _parse_int_env("KB_CHUNK_HARD_MAX_TOKENS", "384", minimum=32)
+KB_CHUNK_OVERLAP_TOKENS: int = _parse_int_env("KB_CHUNK_OVERLAP_TOKENS", "48", minimum=0)
+KB_CHUNK_MIN_TOKENS: int = _parse_int_env("KB_CHUNK_MIN_TOKENS", "80", minimum=1)
+KB_EMBEDDING_MODEL_DIR: str = os.getenv(
+    "KB_EMBEDDING_MODEL_DIR", os.path.join(KB_BASE_DIR, "models")
+)
+KB_CHROMA_DIR: str = os.getenv("KB_CHROMA_DIR", os.path.join(KB_BASE_DIR, "chroma"))
+KB_EMBEDDING_DIM: int = _parse_int_env("KB_EMBEDDING_DIM", "384", minimum=16)
+KB_EMBEDDING_BATCH_SIZE: int = _parse_int_env("KB_EMBEDDING_BATCH_SIZE", "32", minimum=1)
+KB_EMBEDDING_DEVICE: str = os.getenv("KB_EMBEDDING_DEVICE", "cpu")
+KB_EMBEDDING_NORM_TOLERANCE: float = _parse_float_env(
+    "KB_EMBEDDING_NORM_TOLERANCE", "1e-5", minimum=1e-9
+)
+KB_QUERY_INSTRUCTION: str = os.getenv(
+    "KB_QUERY_INSTRUCTION",
+    "Represent this sentence for searching relevant passages: ",
+)
+KB_CHROMA_COLLECTION_NAME: str = os.getenv("KB_CHROMA_COLLECTION_NAME", "kessler_kb_v1")
+KB_RERANKER_MODEL_ID: str = os.getenv("KB_RERANKER_MODEL_ID", "BAAI/bge-reranker-base")
+KB_RERANKER_MODEL_REVISION: str = os.getenv(
+    "KB_RERANKER_MODEL_REVISION", "2cfc18c9415c912f9d8155881c133215df768a70"
+)
+KB_RERANKER_MAX_TOKENS: int = _parse_int_env("KB_RERANKER_MAX_TOKENS", "512", minimum=64)
+KB_RERANKER_BATCH_SIZE: int = _parse_int_env("KB_RERANKER_BATCH_SIZE", "8", minimum=1)
+KB_RERANKER_DEVICE: str = os.getenv("KB_RERANKER_DEVICE", "cpu")
+KB_RERANKER_TOP_N: int = _parse_int_env("KB_RERANKER_TOP_N", "8", minimum=1)
+KB_RERANKER_FUSION_WEIGHT: float = _parse_float_env("KB_RERANKER_FUSION_WEIGHT", "0.65", minimum=0.0)
+KB_RRF_FUSION_WEIGHT: float = _parse_float_env("KB_RRF_FUSION_WEIGHT", "0.35", minimum=0.0)
+KB_SUFFICIENCY_MIN_RERANK_SCORE: float = _parse_float_env("KB_SUFFICIENCY_MIN_RERANK_SCORE", "-2.5", minimum=-20.0)
+KB_SUFFICIENCY_LIMITED_RERANK_SCORE: float = _parse_float_env("KB_SUFFICIENCY_LIMITED_RERANK_SCORE", "-1.2", minimum=-20.0)
+KB_QUERY_MAX_TOKENS: int = _parse_int_env("KB_QUERY_MAX_TOKENS", "256", minimum=16)
+KB_BM25_K1: float = _parse_float_env("KB_BM25_K1", "1.5", minimum=0.0)
+KB_BM25_B: float = _parse_float_env("KB_BM25_B", "0.75", minimum=0.0)
+KB_RRF_K: int = _parse_int_env("KB_RRF_K", "60", minimum=1)
+KB_RRF_WEIGHT_SEMANTIC: float = _parse_float_env("KB_RRF_WEIGHT_SEMANTIC", "1.0", minimum=0.0)
+KB_RRF_WEIGHT_LEXICAL: float = _parse_float_env("KB_RRF_WEIGHT_LEXICAL", "1.0", minimum=0.0)
+KB_SEMANTIC_CANDIDATES: int = _parse_int_env("KB_SEMANTIC_CANDIDATES", "30", minimum=1)
+KB_LEXICAL_CANDIDATES: int = _parse_int_env("KB_LEXICAL_CANDIDATES", "30", minimum=1)
+KB_RETRIEVAL_DEFAULT_TOP_K: int = _parse_int_env("KB_RETRIEVAL_DEFAULT_TOP_K", "5", minimum=1)
+KB_RETRIEVAL_MAX_TOP_K: int = _parse_int_env("KB_RETRIEVAL_MAX_TOP_K", "10", minimum=1)
+KB_RETRIEVAL_CONTEXT_BUDGET_CHARS: int = _parse_int_env("KB_RETRIEVAL_CONTEXT_BUDGET_CHARS", "8000", minimum=500)
+KB_RETRIEVAL_MAX_CONCURRENT: int = _parse_int_env("KB_RETRIEVAL_MAX_CONCURRENT", "2", minimum=1)
+KB_RETRIEVAL_MAX_QUEUED: int = _parse_int_env("KB_RETRIEVAL_MAX_QUEUED", "4", minimum=0)
+KB_RETRIEVAL_QUEUE_TIMEOUT_SECONDS: float = _parse_float_env("KB_RETRIEVAL_QUEUE_TIMEOUT_SECONDS", "5.0", minimum=0.05)
+KB_RETRIEVAL_CACHE_MAX_SIZE: int = _parse_int_env("KB_RETRIEVAL_CACHE_MAX_SIZE", "64", minimum=0)
+KB_EVAL_DATASET_PATH: str = os.getenv(
+    "KB_EVAL_DATASET_PATH", os.path.join(KB_BASE_DIR, "eval", "evaluation_dataset.json")
+)
+KB_EVAL_REPORTS_DIR: str = os.getenv(
+    "KB_EVAL_REPORTS_DIR", os.path.join(KB_BASE_DIR, "eval_reports")
+)
+
 validate_config()

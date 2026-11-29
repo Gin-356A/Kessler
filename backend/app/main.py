@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import API_VERSION
 from app.models.satellite import HealthResponse
 from app.routers.collision_router import router as collision_router
+from app.routers.knowledge_router import router as knowledge_router
 from app.routers.maneuver_router import router as maneuver_router
 from app.routers.orbit_router import router as orbit_router
 from app.routers.risk_router import router as risk_router
@@ -69,6 +70,9 @@ async def lifespan(app: FastAPI):
     yield  # application runs
 
     secondary_screening_service.shutdown_secondary_screening()
+    from app.services import kb_retrieval_service
+
+    kb_retrieval_service.shutdown_retrieval_service()
     optimization_service.release_all_reconstructions()
     collision_service.shutdown_collision_executor()
     satellite_service.shutdown_background_tasks()
@@ -101,6 +105,7 @@ app.include_router(orbit_router)
 app.include_router(collision_router)
 app.include_router(risk_router)
 app.include_router(maneuver_router)
+app.include_router(knowledge_router)
 
 
 # ---------------------------------------------------------------------------

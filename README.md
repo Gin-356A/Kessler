@@ -52,6 +52,8 @@ uvicorn app.main:app --reload
 | GET | `/api/collisions/screen` | Conjunction screening (`?mode=&horizon_hours=&coarse_step_seconds=&threshold_km=`) |
 | GET | `/api/collisions/satellite/{norad_id}` | Screen a single satellite against eligible objects |
 | GET | `/api/collisions/summary` | Most recent completed collision screening summary |
+| GET | `/api/knowledge/status` | Knowledge base index, corpus, and model readiness status |
+| POST | `/api/knowledge/retrieve` | Hybrid semantic + BM25 + cross-encoder RAG evidence retrieval |
 
 ## Running Tests
 
@@ -72,6 +74,29 @@ python -m pytest tests/test_orbits.py -v -m live -s
 - **Batch Propagation & Memory Budget**: `orbit_service.propagate_batch()` returns `(N, T, 3)` GCRS position/velocity arrays, `(N, T)` boolean validity masks, and aligned per-object reliability metadata. `ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES` (`500,000`) bounds single-batch memory. Because 593 objects × 1,441 timestamps (24h @ 60s) = `854,513` samples exceeds `500,000`, Step 3 should slice the 24-hour window into bounded time windows (`<= 500,000 / N` timestamps per batch) with a small overlapping boundary window (e.g. `1–2` steps) so every object pair shares identical timestamps and no boundary encounter is missed.
 - **Scientific Disclaimer**: Kessler uses public CelesTrak GP elements and SGP4 propagation for preliminary screening and hackathon demonstrations. It is **not** an operationally certified collision-avoidance system. A separation below the reporting threshold (default `15 km`) is a predicted close approach, not a confirmed physical collision or collision probability.
 - **Collision Screening (Step 3)**: `/api/collisions/*` screens canonical object pairs (`satellites_vs_debris` default, `satellites_vs_satellites`, `single_vs_all`, `all_pairs`) over a coarse UTC grid (default `24h @ 60s`), using incremental memory-budgeted time windows (`COLLISION_MAX_TEMP_MEMORY_MB=256.0`), interval-wide Taylor radial-envelope shell filtering, hierarchical swept-AABB spatial broad-phase, heuristic orbital tidal-gradient/acceleration bounds (`r >= 6371 km`, `MU = 398600.4418 km^3/s^2`, `+0.002 km/s^2` J2/drag allowance, disabled outside the orbital domain), batched wave adaptive subdivision with `r · v` derivative root bracketing, screening-local object-time state reuse, and batched Golden-Section TCA refinement (`<= 0.005s` target tolerance). Concurrent equivalent requests are deduplicated via atomic single-flight slot ownership, and completed results are cached using an O(1) dataset-token fast path by scoped dataset SHA-256 identity and screening parameters. Note: broad-phase acceleration and radial-envelope bounds under SGP4 drag/J2 perturbations are heuristic rather than mathematically guaranteed across all physical conjunctions.
+
+## Knowledge Base & RAG Retrieval (Step 5)
+
+- **Corpus, Processing & Vector Index**:
+  - **Six eligible source documents** (`corpus_version`: `56aab782668a0081`; Vallado Spacetrack Report #3 and ESA ESSB-ST-U-007 remain excluded from automated indexing due to unresolved permissions).
+  - **1,496 processed segments** chunked into **899 indexed chunks** (`processing_id`: `d3adf3d70ad9492b`, `index_id`: `e52d7ec59a3c4dcf`).
+  - **384-dimensional normalized embeddings** via `BAAI/bge-small-en-v1.5` (pinned revision `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`) stored in persistent ChromaDB (`kessler_kb_v1`).
+- **Frozen Retrieval Configuration**:
+  - `KB_RERANKER_TOP_N=8`, `KB_RERANKER_FUSION_WEIGHT=0.65`, `KB_RRF_FUSION_WEIGHT=0.35`, `KB_SUFFICIENCY_MIN_RERANK_SCORE=-2.5`, `KB_SUFFICIENCY_LIMITED_RERANK_SCORE=-1.2`.
+  - Cross-encoder reranker: `BAAI/bge-reranker-base` (pinned revision `2cfc18c9415c912f9d8155881c133215df768a70`).
+  - Frozen `RankingConfigID`: `2052ab0094fbf38d` | `Index ID`: `e52d7ec59a3c4dcf`.
+- **Verified Performance, Concurrency & Regression Results**:
+  - **Cold retrieval**: `42.42 seconds` (includes initial snapshot, ChromaDB, embedding, and reranker loading).
+  - **Warm uncached median**: `3.90 seconds` | **Warm p95**: `5.11 seconds` | **Cached median**: `12.13 milliseconds`.
+  - **Concurrency saturation (8 concurrent requests)**: `2` successful (`HTTP 200`), `6` controlled `HTTP 429` busy responses, `0` unexpected failures.
+  - **Recovery & responsiveness**: Successful cached and uncached post-saturation recovery, and successful lightweight orbital propagation (`GET /api/orbits/25544/position`) during concurrent retrieval.
+  - **Offline regression suite**: `186 passed, 0 failed, 4 deselected` (`178.03 seconds`, `pip check` and static compilation clean, satellite DB hashes unchanged).
+- **Remaining Limitations**:
+  - Held-out `nDCG@5` improvement was `0.0309`, below the predefined `0.05` improvement target.
+  - Evaluation relevance labels were rule-adjudicated without independent human review.
+  - Combined server peak RSS measurement remains unreliable and unverified.
+  - Concurrent physics verification covers the tested lightweight endpoint (`GET /api/orbits/25544/position`) only.
+  - Retrieval evidence is not operational spacecraft safety certification.
 
 ## Project Structure
 

@@ -50,12 +50,14 @@ def _isolated_opt_env(tmp_path):
         optimization_service.release_all_reconstructions()
         satellite_service.reset_cache()
         collision_service.clear_collision_cache()
+        collision_service.ensure_collision_executor()
         maneuver_service.clear_maneuver_cache()
         maneuver_service.reset_concurrency_stats()
         yield
         optimization_service.release_all_reconstructions()
         satellite_service.reset_cache()
         collision_service.clear_collision_cache()
+        collision_service.ensure_collision_executor()
         maneuver_service.clear_maneuver_cache()
         maneuver_service.reset_concurrency_stats()
 

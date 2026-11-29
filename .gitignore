@@ -43,3 +43,16 @@ htmlcov/
 *.db-shm
 backend/data/
 *.demo.json
+
+# Knowledge base downloaded originals, generated manifest, and future indexes
+backend/knowledge_base/raw/
+backend/knowledge_base/manifest.json
+backend/knowledge_base/indexes/
+backend/knowledge_base/processed/
+backend/knowledge_base/tokenizer/
+backend/knowledge_base/models/
+backend/knowledge_base/chroma/
+backend/knowledge_base/eval_reports/
+*.failed.json
+*.partial.json
+*.tmp
