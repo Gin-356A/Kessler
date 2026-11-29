@@ -93,6 +93,24 @@ def validate_config() -> None:
         raise ValueError("COLLISION_DEFAULT_THRESHOLD_KM must be within [COLLISION_MIN_THRESHOLD_KM, COLLISION_MAX_THRESHOLD_KM]")
     if COLLISION_DEFAULT_LIMIT > COLLISION_MAX_LIMIT:
         raise ValueError("COLLISION_DEFAULT_LIMIT cannot exceed COLLISION_MAX_LIMIT")
+    if not (0.0 < RISK_THRESHOLD_MODERATE < RISK_THRESHOLD_HIGH < RISK_THRESHOLD_CRITICAL <= 100.0):
+        raise ValueError("Risk thresholds must satisfy 0 < MODERATE < HIGH < CRITICAL <= 100")
+    if (RISK_WEIGHT_SEPARATION + RISK_WEIGHT_URGENCY + RISK_WEIGHT_VELOCITY) <= 0.0:
+        raise ValueError("Risk weights must sum to a positive value")
+    if MANEUVER_MIN_SUPPORTED_RADIUS_KM >= MANEUVER_MAX_SUPPORTED_RADIUS_KM:
+        raise ValueError("MANEUVER_MIN_SUPPORTED_RADIUS_KM must be < MANEUVER_MAX_SUPPORTED_RADIUS_KM")
+    if MANEUVER_DISAGREEMENT_ACCEPTABLE_POS_KM > MANEUVER_DISAGREEMENT_EXCESSIVE_POS_KM:
+        raise ValueError("MANEUVER_DISAGREEMENT_ACCEPTABLE_POS_KM cannot exceed EXCESSIVE")
+    if MANEUVER_DISAGREEMENT_ACCEPTABLE_VEL_KM_S > MANEUVER_DISAGREEMENT_EXCESSIVE_VEL_KM_S:
+        raise ValueError("MANEUVER_DISAGREEMENT_ACCEPTABLE_VEL_KM_S cannot exceed EXCESSIVE")
+    if not (1e-13 <= MANEUVER_SOLVER_RTOL <= 1e-4):
+        raise ValueError("MANEUVER_SOLVER_RTOL must be in [1e-13, 1e-4]")
+    if not (1e-13 <= MANEUVER_SOLVER_ATOL_POS_KM <= 1e-3):
+        raise ValueError("MANEUVER_SOLVER_ATOL_POS_KM must be in [1e-13, 1e-3]")
+    if not (1e-15 <= MANEUVER_SOLVER_ATOL_VEL_KM_S <= 1e-6):
+        raise ValueError("MANEUVER_SOLVER_ATOL_VEL_KM_S must be in [1e-15, 1e-6]")
+    if not (0.1 <= MANEUVER_SOLVER_MAX_STEP_SECONDS <= 300.0):
+        raise ValueError("MANEUVER_SOLVER_MAX_STEP_SECONDS must be in [0.1, 300.0]")
 
 # ---------------------------------------------------------------------------
 # CelesTrak API
@@ -250,6 +268,223 @@ COLLISION_PAIR_BATCH_SIZE: int = _parse_int_env(
 )
 COLLISION_MAX_TEMP_MEMORY_MB: float = _parse_float_env(
     "COLLISION_MAX_TEMP_MEMORY_MB", "256.0", minimum=1.0
+)
+
+RISK_WEIGHT_SEPARATION: float = _parse_float_env(
+    "RISK_WEIGHT_SEPARATION", "75.0", minimum=0.0
+)
+RISK_WEIGHT_URGENCY: float = _parse_float_env(
+    "RISK_WEIGHT_URGENCY", "15.0", minimum=0.0
+)
+RISK_WEIGHT_VELOCITY: float = _parse_float_env(
+    "RISK_WEIGHT_VELOCITY", "10.0", minimum=0.0
+)
+RISK_SEPARATION_SCALE_KM: float = _parse_float_env(
+    "RISK_SEPARATION_SCALE_KM", "2.5", minimum=0.0, exclusive_min=True
+)
+RISK_URGENCY_HALF_LIFE_HOURS: float = _parse_float_env(
+    "RISK_URGENCY_HALF_LIFE_HOURS", "12.0", minimum=0.0, exclusive_min=True
+)
+RISK_VELOCITY_HALF_KM_S: float = _parse_float_env(
+    "RISK_VELOCITY_HALF_KM_S", "5.0", minimum=0.0, exclusive_min=True
+)
+RISK_THRESHOLD_MODERATE: float = _parse_float_env(
+    "RISK_THRESHOLD_MODERATE", "25.0", minimum=0.0
+)
+RISK_THRESHOLD_HIGH: float = _parse_float_env(
+    "RISK_THRESHOLD_HIGH", "50.0", minimum=0.0
+)
+RISK_THRESHOLD_CRITICAL: float = _parse_float_env(
+    "RISK_THRESHOLD_CRITICAL", "75.0", minimum=0.0
+)
+
+MANEUVER_MAX_DELTA_V_M_S: float = _parse_float_env(
+    "MANEUVER_MAX_DELTA_V_M_S", "100.0", minimum=0.0, exclusive_min=True
+)
+MANEUVER_MAX_HORIZON_HOURS: float = _parse_float_env(
+    "MANEUVER_MAX_HORIZON_HOURS", "72.0", minimum=0.0, exclusive_min=True
+)
+MANEUVER_DEFAULT_POST_TCA_HOURS: float = _parse_float_env(
+    "MANEUVER_DEFAULT_POST_TCA_HOURS", "2.0", minimum=0.0
+)
+MANEUVER_MAX_SOLVER_EVALS: int = _parse_int_env(
+    "MANEUVER_MAX_SOLVER_EVALS", "200000", minimum=1000
+)
+MANEUVER_MAX_OUTPUT_SAMPLES: int = _parse_int_env(
+    "MANEUVER_MAX_OUTPUT_SAMPLES", "20000", minimum=10
+)
+MANEUVER_SOLVER_RTOL: float = _parse_float_env(
+    "MANEUVER_SOLVER_RTOL", "1e-10", minimum=0.0, exclusive_min=True
+)
+MANEUVER_SOLVER_ATOL_POS_KM: float = _parse_float_env(
+    "MANEUVER_SOLVER_ATOL_POS_KM", "1e-9", minimum=0.0, exclusive_min=True
+)
+MANEUVER_SOLVER_ATOL_VEL_KM_S: float = _parse_float_env(
+    "MANEUVER_SOLVER_ATOL_VEL_KM_S", "1e-12", minimum=0.0, exclusive_min=True
+)
+MANEUVER_SOLVER_MAX_STEP_SECONDS: float = _parse_float_env(
+    "MANEUVER_SOLVER_MAX_STEP_SECONDS", "30.0", minimum=0.0, exclusive_min=True
+)
+MANEUVER_MIN_SUPPORTED_RADIUS_KM: float = _parse_float_env(
+    "MANEUVER_MIN_SUPPORTED_RADIUS_KM", "6356.75", minimum=1000.0
+)
+MANEUVER_MAX_SUPPORTED_RADIUS_KM: float = _parse_float_env(
+    "MANEUVER_MAX_SUPPORTED_RADIUS_KM", "100000.0", minimum=7000.0
+)
+MANEUVER_BASELINE_CACHE_MAX_SIZE: int = _parse_int_env(
+    "MANEUVER_BASELINE_CACHE_MAX_SIZE", "32", minimum=1
+)
+MANEUVER_BASELINE_CACHE_MAX_MEMORY_MB: float = _parse_float_env(
+    "MANEUVER_BASELINE_CACHE_MAX_MEMORY_MB", "64.0", minimum=1.0
+)
+MANEUVER_MAX_CONCURRENT_INTEGRATIONS: int = _parse_int_env(
+    "MANEUVER_MAX_CONCURRENT_INTEGRATIONS", "4", minimum=1
+)
+MANEUVER_MAX_QUEUED_INTEGRATIONS: int = _parse_int_env(
+    "MANEUVER_MAX_QUEUED_INTEGRATIONS", "8", minimum=0
+)
+MANEUVER_MAX_SINGLE_FLIGHT_WAITERS: int = _parse_int_env(
+    "MANEUVER_MAX_SINGLE_FLIGHT_WAITERS", "16", minimum=1
+)
+MANEUVER_QUEUE_TIMEOUT_SECONDS: float = _parse_float_env(
+    "MANEUVER_QUEUE_TIMEOUT_SECONDS", "15.0", minimum=0.05
+)
+MANEUVER_ENGINE_MEMORY_BUDGET_MB: float = _parse_float_env(
+    "MANEUVER_ENGINE_MEMORY_BUDGET_MB", "128.0", minimum=8.0
+)
+MANEUVER_MAX_INTEGRATION_STEPS: int = _parse_int_env(
+    "MANEUVER_MAX_INTEGRATION_STEPS", "100000", minimum=100
+)
+MANEUVER_MAX_EVIDENCE_ENTRIES: int = _parse_int_env(
+    "MANEUVER_MAX_EVIDENCE_ENTRIES", "256", minimum=1
+)
+MANEUVER_MAX_EVIDENCE_MEMORY_MB: float = _parse_float_env(
+    "MANEUVER_MAX_EVIDENCE_MEMORY_MB", "8.0", minimum=0.01
+)
+MANEUVER_DOMAIN_MAX_SUBDIVISIONS: int = _parse_int_env(
+    "MANEUVER_DOMAIN_MAX_SUBDIVISIONS", "30", minimum=1
+)
+MANEUVER_DOMAIN_MAX_INTERVALS: int = _parse_int_env(
+    "MANEUVER_DOMAIN_MAX_INTERVALS", "50000", minimum=100
+)
+MANEUVER_DOMAIN_TIMEOUT_SECONDS: float = _parse_float_env(
+    "MANEUVER_DOMAIN_TIMEOUT_SECONDS", "2.0", minimum=0.05
+)
+MANEUVER_MAX_INTERNAL_ASSESSMENT_SAMPLES: int = _parse_int_env(
+    "MANEUVER_MAX_INTERNAL_ASSESSMENT_SAMPLES", "4321", minimum=25
+)
+MANEUVER_MAX_BATCH_EVAL_SAMPLES: int = _parse_int_env(
+    "MANEUVER_MAX_BATCH_EVAL_SAMPLES", "20000", minimum=10
+)
+MANEUVER_DISAGREEMENT_ACCEPTABLE_POS_KM: float = _parse_float_env(
+    "MANEUVER_DISAGREEMENT_ACCEPTABLE_POS_KM", "5.0", minimum=0.0, exclusive_min=True
+)
+MANEUVER_DISAGREEMENT_EXCESSIVE_POS_KM: float = _parse_float_env(
+    "MANEUVER_DISAGREEMENT_EXCESSIVE_POS_KM", "25.0", minimum=0.0, exclusive_min=True
+)
+MANEUVER_DISAGREEMENT_ACCEPTABLE_VEL_KM_S: float = _parse_float_env(
+    "MANEUVER_DISAGREEMENT_ACCEPTABLE_VEL_KM_S", "0.01", minimum=0.0, exclusive_min=True
+)
+MANEUVER_DISAGREEMENT_EXCESSIVE_VEL_KM_S: float = _parse_float_env(
+    "MANEUVER_DISAGREEMENT_EXCESSIVE_VEL_KM_S", "0.05", minimum=0.0, exclusive_min=True
+)
+MANEUVER_DISAGREEMENT_REL_SEP_MAX: float = _parse_float_env(
+    "MANEUVER_DISAGREEMENT_REL_SEP_MAX", "0.5", minimum=0.0, exclusive_min=True
+)
+MANEUVER_DISAGREEMENT_REL_DISP_MAX: float = _parse_float_env(
+    "MANEUVER_DISAGREEMENT_REL_DISP_MAX", "0.5", minimum=0.0, exclusive_min=True
+)
+
+OPTIMIZATION_DEFAULT_MAX_CANDIDATES: int = _parse_int_env(
+    "OPTIMIZATION_DEFAULT_MAX_CANDIDATES", "48", minimum=4
+)
+OPTIMIZATION_EXTENDED_MAX_CANDIDATES: int = _parse_int_env(
+    "OPTIMIZATION_EXTENDED_MAX_CANDIDATES", "120", minimum=4
+)
+OPTIMIZATION_DEFAULT_WALL_CLOCK_SECONDS: float = _parse_float_env(
+    "OPTIMIZATION_DEFAULT_WALL_CLOCK_SECONDS", "30.0", minimum=1.0
+)
+OPTIMIZATION_CA_INITIAL_SCAN_POINTS: int = _parse_int_env(
+    "OPTIMIZATION_CA_INITIAL_SCAN_POINTS", "500", minimum=10
+)
+OPTIMIZATION_CA_TIME_TOLERANCE_SECONDS: float = _parse_float_env(
+    "OPTIMIZATION_CA_TIME_TOLERANCE_SECONDS", "0.005", minimum=1e-5
+)
+OPTIMIZATION_CA_MAX_REFINEMENT_ITERS: int = _parse_int_env(
+    "OPTIMIZATION_CA_MAX_REFINEMENT_ITERS", "60", minimum=5
+)
+OPTIMIZATION_CA_MAX_FUNCTION_EVALS: int = _parse_int_env(
+    "OPTIMIZATION_CA_MAX_FUNCTION_EVALS", "5000", minimum=50
+)
+OPTIMIZATION_CROSS_BURN_SEP_TOL_KM: float = _parse_float_env(
+    "OPTIMIZATION_CROSS_BURN_SEP_TOL_KM", "0.05", minimum=0.0, exclusive_min=True
+)
+OPTIMIZATION_CROSS_BURN_TCA_TOL_SECONDS: float = _parse_float_env(
+    "OPTIMIZATION_CROSS_BURN_TCA_TOL_SECONDS", "0.5", minimum=0.0, exclusive_min=True
+)
+OPTIMIZATION_CROSS_BURN_POS_TOL_KM: float = _parse_float_env(
+    "OPTIMIZATION_CROSS_BURN_POS_TOL_KM", "1.0", minimum=0.0, exclusive_min=True
+)
+OPTIMIZATION_MAX_TOTAL_NUMERICAL_EVALS: int = _parse_int_env(
+    "OPTIMIZATION_MAX_TOTAL_NUMERICAL_EVALS", "10000000", minimum=1000
+)
+OPTIMIZATION_MAX_RETAINED_RECONSTRUCTIONS: int = _parse_int_env(
+    "OPTIMIZATION_MAX_RETAINED_RECONSTRUCTIONS", "64", minimum=1
+)
+OPTIMIZATION_RECONSTRUCTION_TTL_SECONDS: float = _parse_float_env(
+    "OPTIMIZATION_RECONSTRUCTION_TTL_SECONDS", "3600.0", minimum=1.0
+)
+OPTIMIZATION_FINALIST_COUNT: int = _parse_int_env(
+    "OPTIMIZATION_FINALIST_COUNT", "5", minimum=1
+)
+
+SECONDARY_DEFAULT_HORIZON_HOURS: float = _parse_float_env(
+    "SECONDARY_DEFAULT_HORIZON_HOURS", "24.0", minimum=0.0, exclusive_min=True
+)
+SECONDARY_DEFAULT_THRESHOLD_KM: float = _parse_float_env(
+    "SECONDARY_DEFAULT_THRESHOLD_KM", "15.0", minimum=0.1
+)
+SECONDARY_MIN_SEPARATION_KM: float = _parse_float_env(
+    "SECONDARY_MIN_SEPARATION_KM", "5.0", minimum=0.01
+)
+SECONDARY_COARSE_STEP_SECONDS: int = _parse_int_env(
+    "SECONDARY_COARSE_STEP_SECONDS", "60", minimum=10
+)
+SECONDARY_HEURISTIC_ACCEL_BOUND_KM_S2: float = _parse_float_env(
+    "SECONDARY_HEURISTIC_ACCEL_BOUND_KM_S2", "0.022", minimum=0.001
+)
+SECONDARY_MAX_WALL_CLOCK_SECONDS: float = _parse_float_env(
+    "SECONDARY_MAX_WALL_CLOCK_SECONDS", "15.0", minimum=1.0
+)
+SECONDARY_MAX_CONCURRENT_SCREENINGS: int = _parse_int_env(
+    "SECONDARY_MAX_CONCURRENT_SCREENINGS", "2", minimum=1
+)
+SECONDARY_MAX_QUEUED_SCREENINGS: int = _parse_int_env(
+    "SECONDARY_MAX_QUEUED_SCREENINGS", "4", minimum=0
+)
+SECONDARY_QUEUE_TIMEOUT_SECONDS: float = _parse_float_env(
+    "SECONDARY_QUEUE_TIMEOUT_SECONDS", "5.0", minimum=0.05
+)
+SECONDARY_MAX_MEMORY_MB: float = _parse_float_env(
+    "SECONDARY_MAX_MEMORY_MB", "64.0", minimum=4.0
+)
+SECONDARY_MAX_OUTPUT_ENCOUNTERS: int = _parse_int_env(
+    "SECONDARY_MAX_OUTPUT_ENCOUNTERS", "200", minimum=1
+)
+SECONDARY_RESULT_CACHE_MAX_SIZE: int = _parse_int_env(
+    "SECONDARY_RESULT_CACHE_MAX_SIZE", "32", minimum=1
+)
+SECONDARY_RESULT_TTL_SECONDS: float = _parse_float_env(
+    "SECONDARY_RESULT_TTL_SECONDS", "1800.0", minimum=1.0
+)
+MANEUVER_MAX_CATALOG_SNAPSHOTS: int = _parse_int_env(
+    "MANEUVER_MAX_CATALOG_SNAPSHOTS", "8", minimum=1
+)
+MANEUVER_MAX_CATALOG_SNAPSHOT_MEMORY_MB: float = _parse_float_env(
+    "MANEUVER_MAX_CATALOG_SNAPSHOT_MEMORY_MB", "32.0", minimum=1.0
+)
+STEP4_ASSESS_MAX_FINALISTS: int = _parse_int_env(
+    "STEP4_ASSESS_MAX_FINALISTS", "3", minimum=1
 )
 
 # ---------------------------------------------------------------------------

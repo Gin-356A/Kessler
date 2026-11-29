@@ -2,12 +2,16 @@ import hashlib
 import math
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
+
+from app import config
 
 from app.config import (
     COLLISION_DEFAULT_HORIZON_HOURS,
@@ -102,6 +106,66 @@ _latest_completed_scope: Optional[Tuple[ScreeningMode, Optional[int], Optional[s
 _shutdown_flag = threading.Event()
 
 
+class TrustedEvidenceCapacityError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class TrustedScreeningEvidence:
+    evidence_id: str
+    dataset_id: str
+    metadata_digest: str
+    screening_completeness: ScreeningCompleteness
+    evaluation_reference_time_utc: datetime
+    event_digest: str
+    event_id: str
+    tca_utc: datetime
+    minimum_separation_km: float
+    norad_a: int
+    norad_b: int
+    event_json: str
+    object_a_json: str
+    object_b_json: str
+    estimated_bytes: int
+
+    def materialize_event(self) -> ConjunctionEvent:
+        return ConjunctionEvent.model_validate_json(self.event_json)
+
+    def materialize_records(self) -> Tuple[SatelliteRecord, SatelliteRecord]:
+        return (
+            SatelliteRecord.model_validate_json(self.object_a_json),
+            SatelliteRecord.model_validate_json(self.object_b_json),
+        )
+
+
+_evidence_lock = threading.RLock()
+_trusted_evidence_store: "OrderedDict[str, TrustedScreeningEvidence]" = OrderedDict()
+_trusted_evidence_owners: Dict[str, Set[str]] = {}
+_lease_to_evidence: Dict[str, str] = {}
+_trusted_evidence_by_event: Dict[Tuple[str, str], str] = {}
+
+
+@dataclass(frozen=True)
+class ImmutableCatalogSnapshot:
+    dataset_id: str
+    metadata_digest: str
+    records_json: Tuple[str, ...]
+    data_status: DataSourceStatus
+    missing_required_cat: bool
+    offline_mode: bool
+    snapshot_warnings: Tuple[str, ...]
+    estimated_bytes: int
+    created_at_utc: datetime
+
+    def materialize_records(self) -> Tuple[SatelliteRecord, ...]:
+        return tuple(SatelliteRecord.model_validate_json(rj) for rj in self.records_json)
+
+
+_catalog_snapshots: "OrderedDict[Tuple[str, str], ImmutableCatalogSnapshot]" = OrderedDict()
+_catalog_snapshot_owners: Dict[Tuple[str, str], Set[str]] = {}
+_lease_to_snapshot: Dict[str, Tuple[str, str]] = {}
+
+
 def ensure_collision_executor() -> ThreadPoolExecutor:
     global _executor, _capacity_semaphore
     with _executor_lock:
@@ -133,6 +197,22 @@ def clear_collision_cache() -> None:
         _latest_completed_summary = None
         _latest_completed_dataset_id = None
         _latest_completed_scope = None
+    with _evidence_lock:
+        unreferenced = [
+            eid for eid in _trusted_evidence_store if not _trusted_evidence_owners.get(eid)
+        ]
+        for eid in unreferenced:
+            ev = _trusted_evidence_store.pop(eid, None)
+            _trusted_evidence_owners.pop(eid, None)
+            if ev is not None:
+                if _trusted_evidence_by_event.get((ev.dataset_id, ev.event_id)) == eid:
+                    _trusted_evidence_by_event.pop((ev.dataset_id, ev.event_id), None)
+        unref_snaps = [
+            skey for skey in _catalog_snapshots if not _catalog_snapshot_owners.get(skey)
+        ]
+        for skey in unref_snaps:
+            _catalog_snapshots.pop(skey, None)
+            _catalog_snapshot_owners.pop(skey, None)
 
 
 def shutdown_collision_executor() -> None:
@@ -145,7 +225,7 @@ def shutdown_collision_executor() -> None:
             ex.shutdown(wait=True, cancel_futures=False)
 
 
-def _compute_dataset_id(records: Sequence[SatelliteRecord]) -> str:
+def compute_dataset_id(records: Sequence[SatelliteRecord]) -> str:
     hasher = hashlib.sha256()
     for rec in sorted(records, key=lambda r: (r.norad_cat_id, r.category.value)):
         omm_items = tuple(sorted((str(k), str(v)) for k, v in rec.raw_omm.items()))
@@ -156,6 +236,9 @@ def _compute_dataset_id(records: Sequence[SatelliteRecord]) -> str:
         )
         hasher.update(line.encode("utf-8"))
     return hasher.hexdigest()[:16]
+
+
+_compute_dataset_id = compute_dataset_id
 
 
 def _resolve_reference_and_start_time(
@@ -1703,6 +1786,312 @@ def _build_metadata_digest(
     return hashlib.sha256(repr(payload).encode("utf-8")).hexdigest()[:16]
 
 
+def _conjunction_event_digest(event: ConjunctionEvent) -> str:
+    payload = event.model_dump(mode="json")
+    return hashlib.sha256(repr(payload).encode("utf-8")).hexdigest()
+
+
+def _evict_unreferenced_evidence_for(needed_slots: int, needed_bytes: int) -> bool:
+    max_entries = config.MANEUVER_MAX_EVIDENCE_ENTRIES
+    max_bytes = int(config.MANEUVER_MAX_EVIDENCE_MEMORY_MB * 1024 * 1024)
+    cur_bytes = sum(ev.estimated_bytes for ev in _trusted_evidence_store.values())
+    if (len(_trusted_evidence_store) + needed_slots <= max_entries) and (cur_bytes + needed_bytes <= max_bytes):
+        return True
+    candidates = [eid for eid in _trusted_evidence_store if not _trusted_evidence_owners.get(eid)]
+    for eid in candidates:
+        if (len(_trusted_evidence_store) + needed_slots <= max_entries) and (cur_bytes + needed_bytes <= max_bytes):
+            break
+        removed = _trusted_evidence_store.pop(eid, None)
+        _trusted_evidence_owners.pop(eid, None)
+        if removed is not None:
+            cur_bytes -= removed.estimated_bytes
+            if _trusted_evidence_by_event.get((removed.dataset_id, removed.event_id)) == eid:
+                _trusted_evidence_by_event.pop((removed.dataset_id, removed.event_id), None)
+    return (len(_trusted_evidence_store) + needed_slots <= max_entries) and (cur_bytes + needed_bytes <= max_bytes)
+
+
+def _register_trusted_screening_evidence(
+    events: Sequence[ConjunctionEvent],
+    selected: Sequence[SatelliteRecord],
+    dataset_id: str,
+    metadata_digest: str,
+    completeness: ScreeningCompleteness,
+    eval_ref_time: datetime,
+) -> None:
+    if not events:
+        return
+    by_norad = {r.norad_cat_id: r for r in selected}
+    with _evidence_lock:
+        for ev in events:
+            rec_a = by_norad.get(ev.object_a.norad_cat_id)
+            rec_b = by_norad.get(ev.object_b.norad_cat_id)
+            if rec_a is None or rec_b is None:
+                continue
+            ev_digest = _conjunction_event_digest(ev)
+            ev_id = hashlib.sha256(
+                f"{dataset_id}|{metadata_digest}|{ev.event_id}|{ev_digest}".encode("utf-8")
+            ).hexdigest()[:24]
+            if ev_id in _trusted_evidence_store:
+                _trusted_evidence_store.move_to_end(ev_id)
+                _trusted_evidence_by_event[(dataset_id, ev.event_id)] = ev_id
+                continue
+            ev_json = ev.model_dump_json()
+            rec_a_json = rec_a.model_dump_json()
+            rec_b_json = rec_b.model_dump_json()
+            est_bytes = 2048 + len(ev_json) + len(rec_a_json) + len(rec_b_json)
+            if not _evict_unreferenced_evidence_for(1, est_bytes):
+                continue
+            _trusted_evidence_store[ev_id] = TrustedScreeningEvidence(
+                evidence_id=ev_id,
+                dataset_id=dataset_id,
+                metadata_digest=metadata_digest,
+                screening_completeness=completeness,
+                evaluation_reference_time_utc=eval_ref_time,
+                event_digest=ev_digest,
+                event_id=ev.event_id,
+                tca_utc=ev.tca_utc,
+                minimum_separation_km=ev.minimum_separation_km,
+                norad_a=ev.object_a.norad_cat_id,
+                norad_b=ev.object_b.norad_cat_id,
+                event_json=ev_json,
+                object_a_json=rec_a_json,
+                object_b_json=rec_b_json,
+                estimated_bytes=est_bytes,
+            )
+            _trusted_evidence_owners.setdefault(ev_id, set())
+            _trusted_evidence_by_event[(dataset_id, ev.event_id)] = ev_id
+
+
+def acquire_trusted_conjunction_evidence(event: ConjunctionEvent) -> Tuple[TrustedScreeningEvidence, str]:
+    ev_digest = _conjunction_event_digest(event)
+    with _evidence_lock:
+        eid = _trusted_evidence_by_event.get((event.dataset_id, event.event_id))
+        if eid is None:
+            max_entries = config.MANEUVER_MAX_EVIDENCE_ENTRIES
+            max_bytes = int(config.MANEUVER_MAX_EVIDENCE_MEMORY_MB * 1024 * 1024)
+            cur_bytes = sum(ev.estimated_bytes for ev in _trusted_evidence_store.values())
+            all_pinned = all(bool(_trusted_evidence_owners.get(k)) for k in _trusted_evidence_store)
+            if len(_trusted_evidence_store) > 0 and all_pinned and (
+                len(_trusted_evidence_store) >= max_entries or cur_bytes >= max_bytes
+            ):
+                raise TrustedEvidenceCapacityError(
+                    "Trusted screening evidence capacity exhausted while all retained entries remain referenced."
+                )
+            raise ValueError(
+                f"Conjunction '{event.event_id}' for dataset '{event.dataset_id}' lacks trusted collision-engine screening evidence."
+            )
+        evidence = _trusted_evidence_store.get(eid)
+        if evidence is None:
+            raise ValueError(
+                f"Trusted screening evidence for conjunction '{event.event_id}' is no longer available."
+            )
+        if evidence.event_digest != ev_digest:
+            raise ValueError(
+                f"Conjunction '{event.event_id}' content does not match trusted collision-engine screening evidence."
+            )
+        lease_id = uuid.uuid4().hex
+        _trusted_evidence_owners.setdefault(eid, set()).add(lease_id)
+        _lease_to_evidence[lease_id] = eid
+        _trusted_evidence_store.move_to_end(eid)
+        return evidence, lease_id
+
+
+def acquire_trusted_evidence_lease_by_id(evidence_id: str) -> str:
+    with _evidence_lock:
+        evidence = _trusted_evidence_store.get(evidence_id)
+        if evidence is None:
+            raise ValueError(f"Trusted screening evidence '{evidence_id}' is unavailable.")
+        lease_id = uuid.uuid4().hex
+        _trusted_evidence_owners.setdefault(evidence_id, set()).add(lease_id)
+        _lease_to_evidence[lease_id] = evidence_id
+        _trusted_evidence_store.move_to_end(evidence_id)
+        return lease_id
+
+
+def verify_trusted_conjunction_evidence(
+    evidence_id: str,
+    expected_dataset_id: str,
+    expected_metadata_digest: str,
+    expected_event_id: str,
+    expected_tca_utc: datetime,
+    expected_sep_km: float,
+    target_norad_id: int,
+    secondary_norad_id: int,
+) -> TrustedScreeningEvidence:
+    with _evidence_lock:
+        evidence = _trusted_evidence_store.get(evidence_id)
+        if evidence is None:
+            raise ValueError(f"Missing trusted screening evidence '{evidence_id}'.")
+        if evidence.dataset_id != expected_dataset_id:
+            raise ValueError("Trusted screening evidence dataset_id mismatch.")
+        if evidence.metadata_digest != expected_metadata_digest:
+            raise ValueError("Trusted screening evidence metadata_digest mismatch.")
+        if evidence.event_id != expected_event_id:
+            raise ValueError("Trusted screening evidence event_id mismatch.")
+        if evidence.tca_utc != expected_tca_utc:
+            raise ValueError("Trusted screening evidence TCA mismatch.")
+        if abs(evidence.minimum_separation_km - expected_sep_km) > 1e-12:
+            raise ValueError("Trusted screening evidence minimum_separation_km mismatch.")
+        pair_ids = {evidence.norad_a, evidence.norad_b}
+        if pair_ids != {target_norad_id, secondary_norad_id}:
+            raise ValueError("Trusted screening evidence participating NORAD IDs mismatch.")
+        return evidence
+
+
+def release_trusted_evidence_lease(lease_id: Optional[str]) -> bool:
+    if not lease_id:
+        return False
+    with _evidence_lock:
+        eid = _lease_to_evidence.pop(lease_id, None)
+        if eid is None:
+            return False
+        owners = _trusted_evidence_owners.get(eid)
+        if owners is not None:
+            owners.discard(lease_id)
+            if not owners:
+                max_entries = config.MANEUVER_MAX_EVIDENCE_ENTRIES
+                max_bytes = int(config.MANEUVER_MAX_EVIDENCE_MEMORY_MB * 1024 * 1024)
+                cur_bytes = sum(ev.estimated_bytes for ev in _trusted_evidence_store.values())
+                if len(_trusted_evidence_store) > max_entries or cur_bytes > max_bytes:
+                    removed = _trusted_evidence_store.pop(eid, None)
+                    _trusted_evidence_owners.pop(eid, None)
+                    if removed is not None and _trusted_evidence_by_event.get((removed.dataset_id, removed.event_id)) == eid:
+                        _trusted_evidence_by_event.pop((removed.dataset_id, removed.event_id), None)
+        return True
+
+
+def get_trusted_evidence_stats() -> Dict[str, int]:
+    with _evidence_lock:
+        return {
+            "total_entries": len(_trusted_evidence_store),
+            "referenced_entries": sum(1 for owners in _trusted_evidence_owners.values() if len(owners) > 0),
+            "active_leases": len(_lease_to_evidence),
+            "total_bytes": sum(ev.estimated_bytes for ev in _trusted_evidence_store.values()),
+        }
+
+
+def register_catalog_snapshot(
+    dataset_id: str,
+    metadata_digest: str,
+    records: Sequence[SatelliteRecord],
+    data_status: DataSourceStatus,
+    missing_required_cat: bool,
+    offline_mode: bool,
+    snapshot_warnings: Sequence[str],
+) -> Tuple[str, str, str]:
+    skey = (dataset_id, metadata_digest)
+    with _evidence_lock:
+        if skey in _catalog_snapshots:
+            _catalog_snapshots.move_to_end(skey)
+        else:
+            rec_jsons = tuple(r.model_dump_json() for r in sorted(records, key=lambda x: (x.norad_cat_id, x.category.value)))
+            est_bytes = 512 + sum(len(rj) for rj in rec_jsons)
+            max_snaps = config.MANEUVER_MAX_CATALOG_SNAPSHOTS
+            max_bytes = int(config.MANEUVER_MAX_CATALOG_SNAPSHOT_MEMORY_MB * 1024 * 1024)
+            while (
+                len(_catalog_snapshots) >= max_snaps
+                or sum(s.estimated_bytes for s in _catalog_snapshots.values()) + est_bytes > max_bytes
+            ):
+                evicted = False
+                for k in list(_catalog_snapshots.keys()):
+                    if not _catalog_snapshot_owners.get(k):
+                        _catalog_snapshots.pop(k, None)
+                        _catalog_snapshot_owners.pop(k, None)
+                        evicted = True
+                        break
+                if not evicted:
+                    break
+            if (
+                len(_catalog_snapshots) >= max_snaps
+                or sum(s.estimated_bytes for s in _catalog_snapshots.values()) + est_bytes > max_bytes
+            ):
+                raise TrustedEvidenceCapacityError("Catalog snapshot store capacity is exhausted by active owners.")
+            _catalog_snapshots[skey] = ImmutableCatalogSnapshot(
+                dataset_id=dataset_id,
+                metadata_digest=metadata_digest,
+                records_json=rec_jsons,
+                data_status=data_status,
+                missing_required_cat=missing_required_cat,
+                offline_mode=offline_mode,
+                snapshot_warnings=tuple(snapshot_warnings),
+                estimated_bytes=est_bytes,
+                created_at_utc=datetime.now(timezone.utc),
+            )
+            _catalog_snapshot_owners.setdefault(skey, set())
+        lease_id = uuid.uuid4().hex
+        _catalog_snapshot_owners[skey].add(lease_id)
+        _lease_to_snapshot[lease_id] = skey
+        return dataset_id, metadata_digest, lease_id
+
+
+def acquire_catalog_snapshot_lease(dataset_id: str, metadata_digest: str) -> str:
+    skey = (dataset_id, metadata_digest)
+    with _evidence_lock:
+        if skey not in _catalog_snapshots:
+            raise ValueError("Bound catalog snapshot is no longer retained or does not exist.")
+        _catalog_snapshots.move_to_end(skey)
+        lease_id = uuid.uuid4().hex
+        _catalog_snapshot_owners.setdefault(skey, set()).add(lease_id)
+        _lease_to_snapshot[lease_id] = skey
+        return lease_id
+
+
+def release_catalog_snapshot_lease(lease_id: Optional[str]) -> bool:
+    if not lease_id:
+        return False
+    with _evidence_lock:
+        skey = _lease_to_snapshot.pop(lease_id, None)
+        if skey is None:
+            return False
+        owners = _catalog_snapshot_owners.get(skey)
+        if owners is not None:
+            owners.discard(lease_id)
+            if not owners:
+                max_snaps = config.MANEUVER_MAX_CATALOG_SNAPSHOTS
+                max_bytes = int(config.MANEUVER_MAX_CATALOG_SNAPSHOT_MEMORY_MB * 1024 * 1024)
+                cur_bytes = sum(s.estimated_bytes for s in _catalog_snapshots.values())
+                if len(_catalog_snapshots) > max_snaps or cur_bytes > max_bytes:
+                    _catalog_snapshots.pop(skey, None)
+                    _catalog_snapshot_owners.pop(skey, None)
+        return True
+
+
+def get_catalog_snapshot(dataset_id: str, metadata_digest: str) -> Optional[ImmutableCatalogSnapshot]:
+    with _evidence_lock:
+        snap = _catalog_snapshots.get((dataset_id, metadata_digest))
+        if snap is not None:
+            _catalog_snapshots.move_to_end((dataset_id, metadata_digest))
+        return snap
+
+
+def get_catalog_snapshot_stats() -> Dict[str, int]:
+    with _evidence_lock:
+        return {
+            "total_snapshots": len(_catalog_snapshots),
+            "referenced_snapshots": sum(1 for owners in _catalog_snapshot_owners.values() if len(owners) > 0),
+            "active_snapshot_leases": len(_lease_to_snapshot),
+            "total_bytes": sum(s.estimated_bytes for s in _catalog_snapshots.values()),
+        }
+
+
+def resolve_trusted_conjunction_by_id(
+    event_id: str, dataset_id: Optional[str] = None
+) -> Tuple[ConjunctionEvent, ScreeningCompleteness]:
+    with _evidence_lock:
+        if dataset_id is not None:
+            eid = _trusted_evidence_by_event.get((dataset_id, event_id))
+            if eid is not None:
+                ev = _trusted_evidence_store.get(eid)
+                if ev is not None:
+                    return ev.materialize_event(), ev.screening_completeness
+        for ev in reversed(list(_trusted_evidence_store.values())):
+            if ev.event_id == event_id:
+                return ev.materialize_event(), ev.screening_completeness
+    raise SatelliteNotFoundError(
+        f"Trusted conjunction event '{event_id}' was not found or has been evicted; run collision screening first."
+    )
+
+
 def _build_cache_key(
     dataset_id: str,
     mode: ScreeningMode,
@@ -2139,6 +2528,14 @@ def screen_collisions(
                 evaluator=evaluator,
                 cancel_event=_shutdown_flag,
             )
+            _register_trusted_screening_evidence(
+                events,
+                selected,
+                dataset_id,
+                metadata_digest,
+                summary.completeness,
+                eval_ref_time,
+            )
             if is_complete:
                 with _cache_lock:
                     _latest_completed_summary = summary
@@ -2231,6 +2628,14 @@ def screen_collisions(
                     cancel_event=_shutdown_flag,
                 )
                 summary, events, is_complete = res
+                _register_trusted_screening_evidence(
+                    events,
+                    selected,
+                    dataset_id,
+                    metadata_digest,
+                    summary.completeness,
+                    eval_ref_time,
+                )
                 if is_complete:
                     with _cache_lock:
                         if _cache_generation == start_gen:

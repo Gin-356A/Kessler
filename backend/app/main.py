@@ -15,7 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import API_VERSION
 from app.models.satellite import HealthResponse
 from app.routers.collision_router import router as collision_router
+from app.routers.maneuver_router import router as maneuver_router
 from app.routers.orbit_router import router as orbit_router
+from app.routers.risk_router import router as risk_router
 from app.routers.satellite_router import router as satellite_router
 
 # ---------------------------------------------------------------------------
@@ -36,9 +38,10 @@ logger = logging.getLogger("kessler")
 async def lifespan(app: FastAPI):
     """Pre-load satellite data on startup so the first request is fast."""
     import os
-    from app.services import collision_service, satellite_service
+    from app.services import collision_service, optimization_service, satellite_service, secondary_screening_service
 
     collision_service.ensure_collision_executor()
+    secondary_screening_service.ensure_secondary_screening_ready()
 
     if os.getenv("KESSLER_SKIP_PRELOAD") != "1":
         logger.info("Kessler starting up — loading persistent satellite cache …")
@@ -65,6 +68,8 @@ async def lifespan(app: FastAPI):
 
     yield  # application runs
 
+    secondary_screening_service.shutdown_secondary_screening()
+    optimization_service.release_all_reconstructions()
     collision_service.shutdown_collision_executor()
     satellite_service.shutdown_background_tasks()
     logger.info("Kessler shutting down.")
@@ -94,6 +99,8 @@ app.add_middleware(
 app.include_router(satellite_router)
 app.include_router(orbit_router)
 app.include_router(collision_router)
+app.include_router(risk_router)
+app.include_router(maneuver_router)
 
 
 # ---------------------------------------------------------------------------
