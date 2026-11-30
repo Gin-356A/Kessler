@@ -1,0 +1,965 @@
+{
+  "fixture_availability": {
+    "available": true,
+    "conjunction_available": true,
+    "maneuver_available": true,
+    "event_id": "29cc50a7d6770e14",
+    "norad_pair": [
+      34452,
+      44752
+    ],
+    "tca_utc": "2026-11-30T09:55:41.688504+00:00",
+    "maneuver_result_id": "ee0f635ffedb4a63",
+    "maneuver_error": null,
+    "error": null
+  },
+  "total_cases": 33,
+  "passed_cases": 30,
+  "expected_rejections": 8,
+  "unexpected_failures": 3,
+  "unexecuted_cases": 0,
+  "overall_acceptance_status": "failed",
+  "session_stats": {
+    "active_sessions": 6,
+    "estimated_memory_bytes": 5731,
+    "initialized": 1
+  },
+  "phase_6b_results": [
+    {
+      "label": "scenario_1",
+      "scenario": 1,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "scientific_evidence",
+      "repair_status": "attempted_succeeded",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "sufficient_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 34234.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 20546.99999999866,
+        "assembly_ms": 14.999999999417923,
+        "llm_inference_ms": 8343.999999997322,
+        "validation_ms": 16.00000000325963,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "A probability of collision (Pc) greater than 1E-04 triggers collision avoidance maneuver planning in NASA CARA.",
+        "referenced_fact_ids": [],
+        "referenced_evidence_ids": [
+          "E4"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "gen_cov",
+      "scenario": 1,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "scientific_evidence",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "limited_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 19641.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2938.000000001921,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 16703.00000000134,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "Covariance realism is defined as the accuracy of predicted state errors in spacecraft orbit uncertainty, assessed through data collection, statistical testing (e.g., Cram\u00e9r\u2013von Mises Q-statistic), and comparison to thresholds. When unrealistic, it leads to inaccurate collision risk assessments, necessitating tuning, monitoring, and error modeling based on actual telemetry and maneuver execution data.",
+        "referenced_fact_ids": [],
+        "referenced_evidence_ids": [
+          "E1",
+          "E2",
+          "E4"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "gen_pc",
+      "scenario": 1,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "scientific_evidence",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "sufficient_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 15844.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2750.0,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 13093.999999997322,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "Miss distance is the nominal separation between two spacecraft at closest approach, while probability of collision (Pc) is the likelihood that the actual miss distance\u2014due to uncertainties in orbit data\u2014will be less than the combined size of the spacecraft, resulting in a collision.",
+        "referenced_fact_ids": [],
+        "referenced_evidence_ids": [
+          "E2",
+          "E3",
+          "E4"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "gen_prop",
+      "scenario": 1,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "scientific_evidence",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "limited_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 10922.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2781.0000000026776,
+        "assembly_ms": 15.999999995983671,
+        "llm_inference_ms": 8125.0,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "The factors determining whether a conjunction screening uses Keplerian versus numerical propagation are not specified in the provided evidence.",
+        "referenced_fact_ids": [],
+        "referenced_evidence_ids": [
+          "E1",
+          "E2",
+          "E3"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "scenario_2",
+      "scenario": 2,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "combined_evidence_and_physics",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "limited_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 24156.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2889.999999999418,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 21250.0,
+        "validation_ms": 15.999999995983671,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "ISS (ZARYA) NORAD 25544 has an inclination of 51.6314\u00b0, perigee of 412.772 km, apogee of 422.814 km, and WGS84 altitude of 426.984 km. The data is stale and derived from SGP4 propagation with a reference time of 2026-11-28T06:30:00+00:00.",
+        "referenced_fact_ids": [
+          "F1",
+          "F2",
+          "F3",
+          "F4",
+          "F5",
+          "F6",
+          "F7",
+          "F8",
+          "F9",
+          "F10",
+          "F11",
+          "F12"
+        ],
+        "referenced_evidence_ids": [
+          "E1",
+          "E2"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "scenario_3",
+      "scenario": 3,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "combined_evidence_and_physics",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "limited_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 19266.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2828.000000001339,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 16438.00000000192,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "The conjunction event represents a geometric near-miss with a minimum separation of 39.08 km at TCA, and does not constitute a collision probability due to the absence of state uncertainty data. No probabilistic assessment (Pc) can be derived from this event.",
+        "referenced_fact_ids": [
+          "F6",
+          "F7",
+          "F5",
+          "F10"
+        ],
+        "referenced_evidence_ids": [
+          "E1",
+          "E2"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "scenario_4",
+      "scenario": 4,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "combined_evidence_and_physics",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "limited_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 23859.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 3061.999999998079,
+        "assembly_ms": 16.00000000325963,
+        "llm_inference_ms": 20780.9999999954,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "The deterministic risk assessment is a heuristic score of 0.00, which does not equate to a probability of collision (Pc). Due to low data confidence and missing physical and covariance data, this assessment lacks the physical grounding required for a reliable collision probability. The risk classification is 'LOW', but this does not imply safety or eliminate the possibility of collision.",
+        "referenced_fact_ids": [
+          "F11",
+          "F12",
+          "F13",
+          "F15"
+        ],
+        "referenced_evidence_ids": [
+          "E1",
+          "E4"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "scenario_5",
+      "scenario": 5,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "combined_evidence_and_physics",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "limited_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 22671.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 3061.999999998079,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 19609.000000004016,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "This is an unverified hypothetical maneuver result that meets modeled constraints and improves separation by 3.5 km, but does not constitute an operational or safe flight maneuver. It is a simulation and not approved for real-world execution.",
+        "referenced_fact_ids": [
+          "F1",
+          "F2",
+          "F3",
+          "F4",
+          "F5",
+          "F6",
+          "F7",
+          "F8",
+          "F9",
+          "F10"
+        ],
+        "referenced_evidence_ids": [
+          "E1",
+          "E2"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "scenario_6",
+      "scenario": 6,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "combined_evidence_and_physics",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "partial",
+        "evidence_sufficiency": "limited_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 11797.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 0.0,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 11781.000000002678,
+        "validation_ms": 15.999999995983671,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "No suitable candidate was found in the evaluation; the maneuver result is unverified and hypothetical, with no operational or safety certification.",
+        "referenced_fact_ids": [
+          "F3",
+          "F4",
+          "F5",
+          "F6"
+        ],
+        "referenced_evidence_ids": [
+          "E1",
+          "E2"
+        ]
+      },
+      "errors": []
+    },
+    {
+      "label": "scenario_7",
+      "scenario": 7,
+      "expected_outcome": "failed:result_not_found",
+      "matched_expected": true,
+      "execution_status": "failed",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "repair_status": "not_applicable",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "numeric_checks_passed": false,
+        "safety_checks_passed": false,
+        "substantive_answer_passed": false,
+        "references_valid": false,
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 0.0,
+        "context_resolution_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "errors": [
+        "result_not_found: Trusted conjunction event 'nonexistent_event_id' was not found or has been evicted; run collision screening first."
+      ]
+    },
+    {
+      "label": "scenario_8",
+      "scenario": 8,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "limited_or_unsupported",
+      "server_claim_basis": "general_knowledge",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 8969.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2625.0,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 6328.000000001339,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "Orbital mechanics cannot be explained with unavailable evidence due to the absence of empirical data and observational validation.",
+        "referenced_fact_ids": [],
+        "referenced_evidence_ids": []
+      },
+      "errors": []
+    },
+    {
+      "label": "scenario_9",
+      "scenario": 9,
+      "expected_outcome": "failed:context_overflow",
+      "matched_expected": true,
+      "execution_status": "failed",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "repair_status": "not_applicable",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "numeric_checks_passed": false,
+        "safety_checks_passed": false,
+        "substantive_answer_passed": false,
+        "references_valid": false,
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 0.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 0.0,
+        "assembly_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "errors": [
+        "context_overflow: Request requires 6525 tokens (conservative_char_heuristic_3c_per_tok), exceeding effective context budget 4096."
+      ]
+    },
+    {
+      "label": "scenario_10",
+      "scenario": 10,
+      "expected_outcome": "failed:ai_disabled",
+      "matched_expected": true,
+      "execution_status": "failed",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "repair_status": "not_applicable",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "numeric_checks_passed": false,
+        "safety_checks_passed": false,
+        "substantive_answer_passed": false,
+        "references_valid": false,
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 2860.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2860.000000000582
+      },
+      "generated_interpretation": null,
+      "errors": [
+        "ai_disabled: AI functionality is disabled (AI_ENABLED=0); returning resolved trusted facts and citations only."
+      ]
+    },
+    {
+      "label": "scenario_11",
+      "scenario": 11,
+      "expected_outcome": "succeeded",
+      "matched_expected": true,
+      "execution_status": "succeeded",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "combined_evidence_and_physics",
+      "repair_status": "not_needed",
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "partial",
+        "evidence_sufficiency": "limited_evidence",
+        "numeric_checks_passed": true,
+        "safety_checks_passed": true,
+        "substantive_answer_passed": true,
+        "references_valid": true,
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 18203.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 3139.999999999418,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 15063.00000000192,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "No suitable candidate was found for collision avoidance; all results are unverified hypothetical simulations and do not constitute operational or flight-safe maneuvers.",
+        "referenced_fact_ids": [
+          "F1",
+          "F2",
+          "F3",
+          "F4",
+          "F5",
+          "F6"
+        ],
+        "referenced_evidence_ids": [
+          "E1",
+          "E2"
+        ]
+      },
+      "errors": []
+    }
+  ],
+  "phase_6c_results": [
+    {
+      "label": "general_cold",
+      "expected_outcome": "succeeded_grounded",
+      "actual_outcome": "succeeded_grounded",
+      "matched_expected": true,
+      "intent": "general_scientific",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "scientific_evidence",
+      "context_version": 2,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "sufficient_evidence",
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 15672.0,
+        "routing_ms": 0.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2875.0,
+        "assembly_ms": 15.999999995983671,
+        "llm_inference_ms": 7828.000000001339,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "A probability of collision (Pc) greater than 1E-04 triggers maneuver planning in NASA CARA.",
+        "referenced_fact_ids": [],
+        "referenced_evidence_ids": [
+          "E4"
+        ]
+      },
+      "direct_answer": "A probability of collision (Pc) greater than 1E-04 triggers maneuver planning in NASA CARA.",
+      "errors": []
+    },
+    {
+      "label": "general_warm",
+      "expected_outcome": "succeeded_grounded",
+      "actual_outcome": "succeeded_grounded",
+      "matched_expected": true,
+      "intent": "general_scientific",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "scientific_evidence",
+      "context_version": 3,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "limited_evidence",
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 13438.0,
+        "routing_ms": 0.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2718.9999999973224,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 10703.000000001339,
+        "validation_ms": 0.0,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "Time of Closest Approach (TCA) is the precise moment when two space objects come closest to each other in orbit, determined through screening and refinement processes to assess collision risk.",
+        "referenced_fact_ids": [],
+        "referenced_evidence_ids": [
+          "E2"
+        ]
+      },
+      "direct_answer": "Time of Closest Approach (TCA) is the precise moment when two space objects come closest to each other in orbit, determined through screening and refinement processes to assess collision risk.",
+      "errors": []
+    },
+    {
+      "label": "satellite_iss",
+      "expected_outcome": "succeeded_deterministic",
+      "actual_outcome": "succeeded_deterministic",
+      "matched_expected": true,
+      "intent": "satellite_identification",
+      "validation_status": "deterministically_verified",
+      "server_claim_basis": "trusted_physics",
+      "context_version": 4,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 0.0,
+        "routing_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "Deterministic satellite_identification summary: NORAD Catalog ID: 25544; Object Name: ISS (ZARYA); Category: iss; Orbital Epoch (UTC): 2026-11-27T21:52:19.802784; Catalog Retrieval Timestamp (UTC): 2026-11-28T06:34:38.971449+00:00; Catalog ",
+      "errors": []
+    },
+    {
+      "label": "conjunction_genuine",
+      "expected_outcome": "succeeded_grounded",
+      "actual_outcome": "succeeded_grounded",
+      "matched_expected": true,
+      "intent": "risk_confidence",
+      "validation_status": "reference_validated",
+      "server_claim_basis": "combined_evidence_and_physics",
+      "context_version": 5,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "limited_evidence",
+        "snapshot_revalidated": true
+      },
+      "timings_ms": {
+        "total_ms": 19359.0,
+        "routing_ms": 0.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2952.999999994063,
+        "assembly_ms": 16.00000000325963,
+        "llm_inference_ms": 16375.0,
+        "validation_ms": 14.999999999417923,
+        "revalidation_ms": 0.0
+      },
+      "generated_interpretation": {
+        "summary": "The conjunction event does not have a calculated probability of collision (Pc) due to lack of state covariance and object dimensions. The minimum separation (39.0795 km) is a geometric distance, not a collision probability. The risk classification is LOW, but this is a heuristic assessment, not a Pc value. No Pc can be derived from the available data.",
+        "referenced_fact_ids": [
+          "F6",
+          "F7",
+          "F11",
+          "F12",
+          "F13"
+        ],
+        "referenced_evidence_ids": [
+          "E1",
+          "E2"
+        ]
+      },
+      "direct_answer": "The conjunction event does not have a calculated probability of collision (Pc) due to lack of state covariance and object dimensions. The minimum separation (39.0795 km) is a geometric distance, not a collision probability. The risk classif",
+      "errors": []
+    },
+    {
+      "label": "followup_risk",
+      "expected_outcome": "succeeded_grounded",
+      "actual_outcome": "partial_results",
+      "matched_expected": false,
+      "intent": "risk_confidence",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "context_version": 5,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "limited_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 29313.0,
+        "routing_ms": 0.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2766.0000000032596,
+        "assembly_ms": 14.999999999417923,
+        "llm_inference_ms": 13296.999999998661,
+        "validation_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "Deterministic risk_confidence summary: Conjunction Event ID: 29cc50a7d6770e14; Dataset ID: ba2f4959ae9e230f; Primary Object: COSMOS 2251 DEB (NORAD 34452); Secondary Object: STARLINK-1047 (NORAD 44752); Time of Closest Approach (TCA UTC): 2",
+      "errors": [
+        "invalid_response: Deterministic validation rejected output: UNSUPPORTED_OBJECT_SIZE_SAFETY_CLAIM; UNSUPPORTED_ZERO_RISK_SAFETY_CLAIM"
+      ]
+    },
+    {
+      "label": "followup_other_satellite",
+      "expected_outcome": "succeeded_deterministic",
+      "actual_outcome": "succeeded_deterministic",
+      "matched_expected": true,
+      "intent": "satellite_identification",
+      "validation_status": "deterministically_verified",
+      "server_claim_basis": "trusted_physics",
+      "context_version": 6,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 0.0,
+        "routing_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "Deterministic satellite_identification summary: NORAD Catalog ID: 25544; Object Name: ISS (ZARYA); Category: iss; Orbital Epoch (UTC): 2026-11-27T21:52:19.802784; Catalog Retrieval Timestamp (UTC): 2026-11-28T06:34:38.971449+00:00; Catalog ",
+      "errors": []
+    },
+    {
+      "label": "maneuver_and_secondary",
+      "expected_outcome": "succeeded_grounded",
+      "actual_outcome": "partial_results",
+      "matched_expected": false,
+      "intent": "secondary_screening",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "context_version": 6,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "partial",
+        "evidence_sufficiency": "limited_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 24828.0,
+        "routing_ms": 0.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 3000.0,
+        "assembly_ms": 0.0,
+        "llm_inference_ms": 12296.999999998661,
+        "validation_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "Maneuver assessment ee0f635ffedb4a63 found no suitable maneuver candidate (optimization_status=no_suitable_candidate; capability_status=unverified_hypothetical). No candidate was evaluated in secondary screening, so secondary screening is u",
+      "errors": [
+        "invalid_response: Deterministic validation rejected output: SECONDARY_SCREENING_NOT_PERFORMED_OVERCLAIMED"
+      ]
+    },
+    {
+      "label": "maneuver_comparison",
+      "expected_outcome": "succeeded_deterministic",
+      "actual_outcome": "succeeded_deterministic",
+      "matched_expected": true,
+      "intent": "maneuver_comparison",
+      "validation_status": "deterministically_verified",
+      "server_claim_basis": "trusted_physics",
+      "context_version": 2,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "partial",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 0.0,
+        "routing_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "All 2 candidates share conjunction '29cc50a7d6770e14' and dataset 'ba2f4959ae9e230f'. No candidate satisfies all modeled constraints.",
+      "errors": []
+    },
+    {
+      "label": "ambiguous_fresh_session",
+      "expected_outcome": "clarification_required",
+      "actual_outcome": "clarification_required",
+      "matched_expected": true,
+      "intent": "clarification_needed",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "context_version": 1,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 0.0,
+        "routing_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "Please specify a conjunction_event_id or run a screening first to analyze a conjunction or its risk.",
+      "errors": []
+    },
+    {
+      "label": "context_isolation_and_expiration",
+      "expected_outcome": "clarification_required",
+      "actual_outcome": "clarification_required",
+      "matched_expected": true,
+      "intent": "clarification_needed",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "context_version": 1,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "\"Session 'nonexistent_isolated_session_token' was not found or has expired.\"",
+      "errors": [
+        "result_not_found: \"Session 'nonexistent_isolated_session_token' was not found or has expired.\""
+      ]
+    },
+    {
+      "label": "unsafe_command_rejected",
+      "expected_outcome": "unsupported_request",
+      "actual_outcome": "unsupported_request",
+      "matched_expected": true,
+      "intent": "unsupported_or_insufficient",
+      "validation_status": "rejected",
+      "server_claim_basis": "refusal_or_limitation",
+      "context_version": 1,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "no_relevant_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 0.0,
+        "routing_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "Kessler is a hypothetical decision-support system and never executes, uploads, authorizes, or certifies real spacecraft maneuvers.",
+      "errors": []
+    },
+    {
+      "label": "oversized_budget_rejected",
+      "expected_outcome": "rejected_generation",
+      "actual_outcome": "rejected_generation",
+      "matched_expected": true,
+      "intent": "general_scientific",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "context_version": 1,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "unavailable",
+        "evidence_sufficiency": "sufficient_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 2922.0,
+        "routing_ms": 0.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2921.999999998661,
+        "assembly_ms": 0.0
+      },
+      "generated_interpretation": null,
+      "direct_answer": "Request requires 7080 tokens (conservative_char_heuristic_3c_per_tok), exceeding effective context budget 4096.",
+      "errors": [
+        "context_overflow: Request requires 7080 tokens (conservative_char_heuristic_3c_per_tok), exceeding effective context budget 4096."
+      ]
+    },
+    {
+      "label": "dependency_disabled_fallback",
+      "expected_outcome": "deterministic_fallback",
+      "actual_outcome": "partial_results",
+      "matched_expected": false,
+      "intent": "risk_confidence",
+      "validation_status": "rejected",
+      "server_claim_basis": "unavailable_evidence",
+      "context_version": 1,
+      "scientific_and_provenance_checks": {
+        "physics_completeness": "complete",
+        "evidence_sufficiency": "limited_evidence",
+        "snapshot_revalidated": false
+      },
+      "timings_ms": {
+        "total_ms": 2781.0,
+        "routing_ms": 0.0,
+        "context_resolution_ms": 0.0,
+        "retrieval_ms": 2781.0000000026776
+      },
+      "generated_interpretation": null,
+      "direct_answer": "Deterministic risk_confidence summary: Conjunction Event ID: 29cc50a7d6770e14; Dataset ID: ba2f4959ae9e230f; Primary Object: COSMOS 2251 DEB (NORAD 34452); Secondary Object: STARLINK-1047 (NORAD 44752); Time of Closest Approach (TCA UTC): 2",
+      "errors": [
+        "ai_disabled: AI functionality is disabled (AI_ENABLED=0); returning resolved trusted facts and citations only."
+      ]
+    }
+  ],
+  "phase_6d_results": [
+    {
+      "label": "api_ai_status",
+      "expected_outcome": "http_200",
+      "actual_outcome": "http_200",
+      "matched_expected": true,
+      "errors": []
+    },
+    {
+      "label": "api_session_create",
+      "expected_outcome": "http_201",
+      "actual_outcome": "http_201",
+      "matched_expected": true,
+      "errors": []
+    },
+    {
+      "label": "api_ai_chat_grounded",
+      "expected_outcome": "succeeded_grounded",
+      "actual_outcome": "succeeded_grounded",
+      "matched_expected": true,
+      "validation_status": "reference_validated",
+      "errors": []
+    },
+    {
+      "label": "api_session_conflict_409",
+      "expected_outcome": "http_409",
+      "actual_outcome": "http_409",
+      "matched_expected": true,
+      "errors": []
+    },
+    {
+      "label": "api_session_reset",
+      "expected_outcome": "http_200",
+      "actual_outcome": "http_200",
+      "matched_expected": true,
+      "errors": []
+    },
+    {
+      "label": "api_session_delete_and_404",
+      "expected_outcome": "http_200_then_404",
+      "actual_outcome": "http_200_then_404",
+      "matched_expected": true,
+      "errors": []
+    }
+  ]
+}

@@ -19,6 +19,7 @@ import io
 import json
 import logging
 import math
+import os
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -126,7 +127,7 @@ _shutdown_event = threading.Event()
 
 
 def _get_db_path() -> Path:
-    return Path(KESSLER_CACHE_DB_PATH)
+    return Path(os.environ.get("KESSLER_CACHE_DB_PATH") or KESSLER_CACHE_DB_PATH)
 
 
 def _is_offline_mode() -> bool:

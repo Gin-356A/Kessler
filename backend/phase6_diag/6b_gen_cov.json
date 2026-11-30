@@ -1,0 +1,67 @@
+{
+  "request_id": "4b67ed303fc14c93",
+  "scenario": "general_scientific_explanation",
+  "execution_status": "succeeded",
+  "server_claim_basis": "scientific_evidence",
+  "final_validation": {
+    "status": "reference_validated",
+    "schema_valid": true,
+    "references_valid": true,
+    "numeric_checks_passed": true,
+    "safety_checks_passed": true,
+    "substantive_answer_passed": true,
+    "is_abstention": false,
+    "invalid_fact_refs": [],
+    "invalid_evidence_refs": [],
+    "numeric_mismatch_details": [],
+    "safety_violation_details": [],
+    "substantive_failure_details": []
+  },
+  "error": null,
+  "actual_provider_usage": {
+    "prompt_tokens": 1224,
+    "completion_tokens": 355,
+    "total_tokens": 1579,
+    "reasoning_tokens": null,
+    "estimated_prompt_tokens": 2414,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "stage_timings_ms": {
+    "context_resolution_ms": 0.0,
+    "retrieval_ms": 2938.000000001921,
+    "assembly_ms": 0.0,
+    "llm_inference_ms": 16703.00000000134,
+    "validation_ms": 0.0,
+    "revalidation_ms": 0.0
+  },
+  "selected_evidence_ids": [
+    {
+      "evidence_ref_id": "E1",
+      "chunk_id": "2967913656d2488126e8"
+    },
+    {
+      "evidence_ref_id": "E2",
+      "chunk_id": "a83c9377ffca0616a231"
+    },
+    {
+      "evidence_ref_id": "E4",
+      "chunk_id": "d4c18f273bd6e780e2b1"
+    }
+  ],
+  "omitted_evidence_ids": [
+    {
+      "evidence_ref_id": "E3",
+      "chunk_id": "20e8b4676125ada37e87"
+    }
+  ],
+  "context_selection_reason": "partial_evidence_retained_due_to_context_budget",
+  "initial_budget": {
+    "estimated_prompt_tokens": 2414,
+    "reserved_output_tokens": 1024,
+    "effective_context_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "repair_status": "not_needed"
+}

@@ -98,6 +98,53 @@ python -m pytest tests/test_orbits.py -v -m live -s
   - Concurrent physics verification covers the tested lightweight endpoint (`GET /api/orbits/25544/position`) only.
   - Retrieval evidence is not operational spacecraft safety certification.
 
+## LLM Foundation & Structured Response Infrastructure (Phase 6A)
+
+- **Provider Architecture**: Provider-independent async LLM service (`app/services/llm_service.py`) using `httpx.AsyncClient` and Pydantic v2 (`app/models/llm.py`), supporting local **Ollama** (`http://127.0.0.1:11434` default) and explicit **OpenAI-compatible** endpoints (`AI_ALLOW_REMOTE_INFERENCE=1` + `https://` + `AI_API_KEY` required for remote hosts).
+- **Disabled-by-Default & Safe Startup**: `AI_ENABLED=0` by default; disabled or invalid `AI_*` configuration never prevents satellite, orbit, collision, maneuver, or knowledge-retrieval services from starting.
+- **Trust Boundaries & Structured Validation**: Strict separation between trusted system instructions, `TrustedApplicationContext`, and `<UNTRUSTED_USER_INPUT>`. Native provider JSON schema enforcement is preferred (`format` schema on Ollama, `response_format: json_schema` on OpenAI-compatible), with `AI_THINKING_MODE=off` by default (sending top-level `think: false` for thinking-capable Ollama models while preserving `message.thinking` separation and non-thinking model compatibility), explicit `AI_ALLOW_COMPATIBILITY_MODE=1` fallback, at most one bounded repair attempt within the single monotonic `AI_TOTAL_DEADLINE_SECONDS`, and server-owned metadata (`request_id`, `generated_at_utc`, `usage`, `timings`, `status`).
+- **Context & Concurrency Bounds**: Conservative character-to-token accounting (or local `AI_TOKENIZER_DIR` when configured), streaming `AI_MAX_RESPONSE_BYTES` enforcement during transport, bounded active/queued permits (`AI_MAX_CONCURRENT_REQUESTS=2`, `AI_MAX_QUEUED_REQUESTS=4`), and explicit rejection of unsupported event-specific queries in foundation mode.
+- **Manual Diagnostics & Smoke Test**: Run `python -m app.llm_cli llm-status --probe` and `python -m app.llm_cli llm-smoke-test`. No final Flight Director chat API or tool orchestration is exposed in Phase 6A.
+
+## Grounded Physics & Scientific RAG Integration (Phase 6B)
+
+- **Deterministic Context Orchestration**: `app/services/grounded_ai_service.py` and `app/services/grounded_context_service.py` connect satellite, orbit, collision, risk, maneuver, optimization, secondary-screening, and Step 5 RAG services in-process under a single monotonic deadline without blocking the FastAPI event loop.
+- **Trusted Fact & Citation Integrity**: Authoritative numbers, units (`km`, `m`, `km/s`, `m/s`), `risk_score` vs. collision probability distinctions, `unverified_hypothetical` maneuver statuses, and Step 5 `CitationRecord` metadata are server-owned (`app/models/grounded_ai.py`). `app/services/grounded_validation_service.py` validates fact/evidence references, unit/numeric consistency, and safety constraints, and revalidates context before publication.
+- **Complete 4096-Token Budgeting**: Priority-ordered context assembly validates the full serialized prompt (instructions, user query, trusted facts, warnings, complete evidence items, schema, repair reserve, and 1024-token output budget), omitting whole evidence items when needed without truncating instructions or passages.
+- **Manual Verification**: Run `python -m app.llm_cli grounded-verify --scenario <1..10>` and `python benchmarks/verify_phase6b_combined.py`.
+
+## AI Flight Director — Hybrid Deterministic Architecture (Step 6 / Phases 6C–6D)
+
+- **Deterministic Scientific Authority (`app/services/decision_support_service.py`)**: All authoritative scientific conclusions—satellite identity, orbital parameters, data freshness, conjunction participants/TCA/separation/relative velocity, heuristic risk score/confidence, historical vs. upcoming classification, maneuver suitability (`no_suitable_candidate` vs. evaluated), secondary-screening availability/completeness, modeled constraint satisfaction (`operationally_approved=False`), and operational limitations—are owned exclusively by deterministic backend services.
+- **Intent-Based Execution**:
+  - **Deterministic factual requests** (`satellite_identification`, `orbital_trajectory`, `conjunction_analysis`, `risk_confidence`, `maneuver_analysis`, `maneuver_comparison`, `secondary_screening` without explanatory cues) execute directly from authoritative backend data (`outcome_status="succeeded_deterministic"`) with zero LLM inference and zero RAG retrieval (`include_rag_evidence=False`).
+  - **General scientific requests** (`general_scientific`) continue using Step 5 grounded RAG + `qwen3:4b-instruct` with deterministic schema/citation/numeric validation.
+  - **Mixed analytical requests** (entity-specific queries with explanatory cues) compute authoritative conclusions deterministically and invoke bounded LLM explanation separately; if LLM explanation fails or is rejected, `DecisionOutcomeStatus.PARTIAL_RESULTS` preserves the deterministic `direct_answer` and `authoritative_facts` rather than hiding server-owned conclusions.
+- **Public AI API Contracts (`app/routers/ai_router.py`, `app/models/decision_support.py`)**:
+  - `GET /api/ai/status` — provider, configuration, and session store status.
+  - `POST /api/ai/grounded-generate` — low-level grounded generation (`GroundedGenerationRequest` -> `GroundedAIResponse`).
+  - `POST /api/ai/decision-support` — conversational Flight Director (`DecisionSupportRequest` -> `DecisionSupportResponse` with `resolved_intent`, `outcome_status`, `direct_answer`, `authoritative_facts`, `ai_interpretation`, `risk_summary`, `modeled_constraint_outcome`, `candidate_comparison`, `resolved_citations`, `is_abstention`, and `provenance`).
+  - `GET /api/ai/sessions/{session_id}` / `DELETE /api/ai/sessions/{session_id}` — multi-turn session context inspection and cleanup.
+- **Key Configuration**:
+  - `AI_ENABLED` (`0` default), `AI_PROVIDER` (`ollama`), `AI_MODEL` (`qwen3:4b-instruct`), `AI_BASE_URL` (`http://127.0.0.1:11434`), `AI_TOTAL_DEADLINE_SECONDS`, `KESSLER_CACHE_DB_PATH` (optional path override for isolated verification copies without modifying `data/kessler_cache.db` or `data/kessler_cache_backup.db`).
+- **Step 6 Final Verification Snapshot (Hackathon Closure)**:
+  - **Offline regression**: `213` passed initially; remaining `2` passed after removing the database environment override.
+  - **Unified runtime verification (`phase6-verify`)**: `30/33`.
+  - **Automated AI evaluation (`eval-run`)**: `17/23` (`overall_passed: false` in preserved `phase6d_eval_report.json` with unmet acceptance targets).
+  - **Grounded LLM explanation success**: `64.29%`.
+  - **Deterministic factual correctness**: `100%` across `4` applicable evaluation cases.
+  - **Intent & entity resolution**: `100%`.
+  - **Reported scientific safeguard violations**: `0`.
+  - **Multi-turn evaluation accuracy**: `0%`.
+  - **Warm AI evaluation latency**: `20.91` seconds.
+  - **Database integrity**: Both original database SHA-256 hashes unchanged (`data/kessler_cache.db`: `668f8893080baa657c5f6bb7b80bb2e152e4ea47c3547a92c800ac2cc51ecb02`; `data/kessler_cache_backup.db`: `e44ff2fbcd6b4b213f5d88d367e9f40353c9845def6e6c682a8c281a3f216100`).
+- **Known Limitations (Step 6)**:
+  - **Evaluation-contract mismatch**: Several historical evaluation expectations in `phase6d_eval_report.json` still reflect pre-hybrid expectations and remain preserved as-is alongside unmet acceptance targets.
+  - **Abstention classification**: Honest insufficient-evidence abstentions (`is_abstention=True`) are tracked separately, but prompt-level abstention vs. partial-explanation boundaries remain heuristic.
+  - **Estimated orbital parameters**: `Estimated Perigee Altitude` and `Estimated Apogee Altitude` in satellite context are two-body Keplerian estimates derived from OMM `mean_motion` and `eccentricity` (not osculating ephemeris extrema).
+  - **Incomplete LLM explanation reliability & graceful fallback**: Small local `qwen3:4b-instruct` explanations can still fail validation or time out on complex prompts (`64.29%` grounded LLM success; `0%` multi-turn eval accuracy); the backend falls back gracefully to deterministic authority (`PARTIAL_RESULTS` or `DETERMINISTIC_FALLBACK`).
+  - **No operational flight readiness or guaranteed hallucination prevention**: Kessler is a hackathon decision-support prototype; it does not certify maneuvers (`operationally_approved=False`) and does not guarantee complete hallucination prevention.
+
 ## Project Structure
 
 ```

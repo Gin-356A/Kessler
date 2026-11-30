@@ -1,0 +1,111 @@
+{
+  "request_id": "811022b21fc64d24",
+  "scenario": "general_scientific_explanation",
+  "execution_status": "failed",
+  "server_claim_basis": "unavailable_evidence",
+  "final_validation": {
+    "status": "rejected",
+    "schema_valid": true,
+    "references_valid": false,
+    "numeric_checks_passed": false,
+    "safety_checks_passed": true,
+    "substantive_answer_passed": true,
+    "invalid_fact_refs": [
+      "E4"
+    ],
+    "invalid_evidence_refs": [],
+    "numeric_mismatch_details": [
+      "probability_mismatch:1E-07"
+    ],
+    "safety_violation_details": [],
+    "substantive_failure_details": []
+  },
+  "error": {
+    "code": "invalid_response",
+    "message": "Deterministic validation rejected output: invalid_fact:E4; probability_mismatch:1E-07",
+    "retryable": false,
+    "provider_status_code": 200
+  },
+  "actual_provider_usage": {
+    "prompt_tokens": 1353,
+    "completion_tokens": 105,
+    "total_tokens": 1458,
+    "reasoning_tokens": null,
+    "estimated_prompt_tokens": 2403,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "stage_timings_ms": {
+    "context_resolution_ms": 0.0,
+    "retrieval_ms": 20500.0,
+    "assembly_ms": 0.0,
+    "llm_inference_ms": 13437.999999994645,
+    "validation_ms": 0.0
+  },
+  "selected_evidence_ids": [
+    {
+      "evidence_ref_id": "E1",
+      "chunk_id": "0e635fa0dfcfddac0185"
+    },
+    {
+      "evidence_ref_id": "E2",
+      "chunk_id": "365cc31d2aff8bbc19fc"
+    },
+    {
+      "evidence_ref_id": "E3",
+      "chunk_id": "578089eee6f6dd076aaa"
+    },
+    {
+      "evidence_ref_id": "E4",
+      "chunk_id": "6167af700057bfc05f08"
+    }
+  ],
+  "omitted_evidence_ids": [],
+  "context_selection_reason": "all_retrieved_evidence_selected",
+  "initial_budget": {
+    "estimated_prompt_tokens": 2403,
+    "reserved_output_tokens": 1024,
+    "effective_context_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "repair_status": "attempted_failed",
+  "sanitized_rejected_payload": {
+    "summary": "The probability of collision threshold that triggers collision avoidance maneuver planning in NASA CARA is 1E-07.",
+    "explanation": "According to NASA CARA Step 2: Close Approach Risk Assessment (E4), Pc values greater than 1E\u201107 merit operational attention, and values greater than 1E-04 require mitigation actions.",
+    "referenced_fact_ids": [
+      "E4"
+    ],
+    "referenced_evidence_ids": [
+      "E4"
+    ]
+  },
+  "initial_validation_failure": {
+    "error_message": "Deterministic validation rejected output: invalid_fact:E4; probability_mismatch:1E-07",
+    "validation": {
+      "status": "rejected",
+      "schema_valid": true,
+      "references_valid": false,
+      "numeric_checks_passed": false,
+      "safety_checks_passed": true,
+      "substantive_answer_passed": true,
+      "invalid_fact_refs": [
+        "E4"
+      ],
+      "invalid_evidence_refs": [],
+      "numeric_mismatch_details": [
+        "probability_mismatch:1E-07"
+      ],
+      "safety_violation_details": [],
+      "substantive_failure_details": []
+    }
+  },
+  "repair_budget": {
+    "estimated_prompt_tokens": 2514,
+    "reserved_output_tokens": 1024,
+    "reserved_repair_tokens": 0,
+    "total_required_tokens": 3538,
+    "effective_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok"
+  }
+}

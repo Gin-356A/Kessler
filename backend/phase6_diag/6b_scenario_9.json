@@ -1,0 +1,32 @@
+{
+  "request_id": "f7e01dcf06b3428f",
+  "scenario": "general_scientific_explanation",
+  "execution_status": "failed",
+  "server_claim_basis": "unavailable_evidence",
+  "final_validation": {
+    "status": "rejected",
+    "schema_valid": false,
+    "references_valid": false,
+    "numeric_checks_passed": false,
+    "safety_checks_passed": false,
+    "substantive_answer_passed": false,
+    "is_abstention": false,
+    "invalid_fact_refs": [],
+    "invalid_evidence_refs": [],
+    "numeric_mismatch_details": [],
+    "safety_violation_details": [],
+    "substantive_failure_details": []
+  },
+  "error": {
+    "code": "context_overflow",
+    "message": "Request requires 6525 tokens (conservative_char_heuristic_3c_per_tok), exceeding effective context budget 4096.",
+    "retryable": false,
+    "provider_status_code": null
+  },
+  "actual_provider_usage": null,
+  "stage_timings_ms": {
+    "context_resolution_ms": 0.0,
+    "retrieval_ms": 0.0,
+    "assembly_ms": 0.0
+  }
+}

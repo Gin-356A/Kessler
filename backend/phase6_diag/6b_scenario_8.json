@@ -1,0 +1,49 @@
+{
+  "request_id": "0abd6bd8981e4168",
+  "scenario": "general_scientific_explanation",
+  "execution_status": "succeeded",
+  "server_claim_basis": "general_knowledge",
+  "final_validation": {
+    "status": "limited_or_unsupported",
+    "schema_valid": true,
+    "references_valid": true,
+    "numeric_checks_passed": true,
+    "safety_checks_passed": true,
+    "substantive_answer_passed": true,
+    "is_abstention": false,
+    "invalid_fact_refs": [],
+    "invalid_evidence_refs": [],
+    "numeric_mismatch_details": [],
+    "safety_violation_details": [],
+    "substantive_failure_details": []
+  },
+  "error": null,
+  "actual_provider_usage": {
+    "prompt_tokens": 291,
+    "completion_tokens": 156,
+    "total_tokens": 447,
+    "reasoning_tokens": null,
+    "estimated_prompt_tokens": 914,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "stage_timings_ms": {
+    "context_resolution_ms": 0.0,
+    "retrieval_ms": 2625.0,
+    "assembly_ms": 0.0,
+    "llm_inference_ms": 6328.000000001339,
+    "validation_ms": 0.0,
+    "revalidation_ms": 0.0
+  },
+  "selected_evidence_ids": [],
+  "omitted_evidence_ids": [],
+  "context_selection_reason": "no_evidence_retrieved",
+  "initial_budget": {
+    "estimated_prompt_tokens": 914,
+    "reserved_output_tokens": 1024,
+    "effective_context_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "repair_status": "not_needed"
+}

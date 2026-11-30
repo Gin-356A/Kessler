@@ -1,0 +1,101 @@
+{
+  "request_id": "665ea127205e468f",
+  "scenario": "general_scientific_explanation",
+  "execution_status": "succeeded",
+  "server_claim_basis": "scientific_evidence",
+  "final_validation": {
+    "status": "reference_validated",
+    "schema_valid": true,
+    "references_valid": true,
+    "numeric_checks_passed": true,
+    "safety_checks_passed": true,
+    "substantive_answer_passed": true,
+    "is_abstention": false,
+    "invalid_fact_refs": [],
+    "invalid_evidence_refs": [],
+    "numeric_mismatch_details": [],
+    "safety_violation_details": [],
+    "substantive_failure_details": []
+  },
+  "error": null,
+  "actual_provider_usage": {
+    "prompt_tokens": 1371,
+    "completion_tokens": 112,
+    "total_tokens": 1483,
+    "reasoning_tokens": null,
+    "estimated_prompt_tokens": 2470,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "stage_timings_ms": {
+    "context_resolution_ms": 0.0,
+    "retrieval_ms": 20546.99999999866,
+    "assembly_ms": 14.999999999417923,
+    "llm_inference_ms": 8343.999999997322,
+    "validation_ms": 16.00000000325963,
+    "revalidation_ms": 0.0
+  },
+  "selected_evidence_ids": [
+    {
+      "evidence_ref_id": "E1",
+      "chunk_id": "0e635fa0dfcfddac0185"
+    },
+    {
+      "evidence_ref_id": "E2",
+      "chunk_id": "365cc31d2aff8bbc19fc"
+    },
+    {
+      "evidence_ref_id": "E3",
+      "chunk_id": "578089eee6f6dd076aaa"
+    },
+    {
+      "evidence_ref_id": "E4",
+      "chunk_id": "6167af700057bfc05f08"
+    }
+  ],
+  "omitted_evidence_ids": [],
+  "context_selection_reason": "all_retrieved_evidence_selected",
+  "initial_budget": {
+    "estimated_prompt_tokens": 2470,
+    "reserved_output_tokens": 1024,
+    "effective_context_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "repair_status": "attempted_succeeded",
+  "sanitized_rejected_payload": {
+    "summary": "1E-04",
+    "explanation": "The probability of collision (Pc) threshold that triggers collision avoidance maneuver planning in NASA CARA is 1E-04. This value is explicitly stated in the scientific evidence as the mitigation threshold, beyond which mitigation actions are required. The evidence confirms that Pc values greater than 1E-04 require mitigation actions, and this threshold is referenced in multiple sources including the NASA CARA Step 2 document and the Best Practices Handbook.",
+    "referenced_fact_ids": [],
+    "referenced_evidence_ids": [
+      "E4"
+    ]
+  },
+  "initial_validation_failure": {
+    "error_message": "Deterministic validation rejected output: EMPTY_SUBSTANTIVE_ANSWER_WITH_EVIDENCE",
+    "validation": {
+      "status": "rejected",
+      "schema_valid": true,
+      "references_valid": true,
+      "numeric_checks_passed": true,
+      "safety_checks_passed": true,
+      "substantive_answer_passed": false,
+      "is_abstention": false,
+      "invalid_fact_refs": [],
+      "invalid_evidence_refs": [],
+      "numeric_mismatch_details": [],
+      "safety_violation_details": [],
+      "substantive_failure_details": [
+        "EMPTY_SUBSTANTIVE_ANSWER_WITH_EVIDENCE"
+      ]
+    }
+  },
+  "repair_budget": {
+    "estimated_prompt_tokens": 2580,
+    "reserved_output_tokens": 1024,
+    "reserved_repair_tokens": 0,
+    "total_required_tokens": 3604,
+    "effective_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok"
+  }
+}

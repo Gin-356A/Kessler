@@ -1,0 +1,102 @@
+{
+  "request_id": "1cd3eb882ad144be",
+  "scenario": "general_scientific_explanation",
+  "execution_status": "failed",
+  "server_claim_basis": "unavailable_evidence",
+  "final_validation": {
+    "status": "rejected",
+    "schema_valid": true,
+    "references_valid": true,
+    "numeric_checks_passed": true,
+    "safety_checks_passed": true,
+    "substantive_answer_passed": false,
+    "invalid_fact_refs": [],
+    "invalid_evidence_refs": [],
+    "numeric_mismatch_details": [],
+    "safety_violation_details": [],
+    "substantive_failure_details": [
+      "MISSING_EVIDENCE_REFERENCES_WITH_EVIDENCE"
+    ]
+  },
+  "error": {
+    "code": "invalid_response",
+    "message": "Deterministic validation rejected output: MISSING_EVIDENCE_REFERENCES_WITH_EVIDENCE",
+    "retryable": false,
+    "provider_status_code": 200
+  },
+  "actual_provider_usage": {
+    "prompt_tokens": 1388,
+    "completion_tokens": 279,
+    "total_tokens": 1667,
+    "reasoning_tokens": null,
+    "estimated_prompt_tokens": 2518,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "stage_timings_ms": {
+    "context_resolution_ms": 0.0,
+    "retrieval_ms": 22764.999999999418,
+    "assembly_ms": 0.0,
+    "llm_inference_ms": 13875.0,
+    "validation_ms": 0.0
+  },
+  "selected_evidence_ids": [
+    {
+      "evidence_ref_id": "E1",
+      "chunk_id": "85e3017540942c19d384"
+    },
+    {
+      "evidence_ref_id": "E2",
+      "chunk_id": "6167af700057bfc05f08"
+    },
+    {
+      "evidence_ref_id": "E3",
+      "chunk_id": "909dde32697476f407a0"
+    },
+    {
+      "evidence_ref_id": "E4",
+      "chunk_id": "3a640d458add801590b8"
+    }
+  ],
+  "omitted_evidence_ids": [],
+  "context_selection_reason": "all_retrieved_evidence_selected",
+  "initial_budget": {
+    "estimated_prompt_tokens": 2518,
+    "reserved_output_tokens": 1024,
+    "effective_context_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "repair_status": "attempted_failed",
+  "sanitized_rejected_payload": {
+    "summary": "Miss distance is the physical separation between two spacecraft at closest approach, while probability of collision (Pc) is the statistical likelihood that the actual miss distance will be less than the combined size of the spacecraft, leading to a collision. Pc is derived from probabilistic state estimation and is influenced by miss distance and object covariances (E2, E3, E4).",
+    "explanation": "Miss distance is the separation between two spacecraft at the time of closest approach (TCA), while probability of collision (Pc) is the likelihood that the actual miss distance will be smaller than the combined hard-body radius of the two spacecraft, resulting in a collision. The Pc is derived from the uncertainty in the state estimation data, including miss distance and object covariances, and is calculated using probabilistic methods. The miss distance is a direct geometric measurement, where",
+    "referenced_fact_ids": []
+  },
+  "initial_validation_failure": {
+    "error_message": "Deterministic validation rejected output: MISSING_EVIDENCE_REFERENCES_WITH_EVIDENCE",
+    "validation": {
+      "status": "rejected",
+      "schema_valid": true,
+      "references_valid": true,
+      "numeric_checks_passed": true,
+      "safety_checks_passed": true,
+      "substantive_answer_passed": false,
+      "invalid_fact_refs": [],
+      "invalid_evidence_refs": [],
+      "numeric_mismatch_details": [],
+      "safety_violation_details": [],
+      "substantive_failure_details": [
+        "MISSING_EVIDENCE_REFERENCES_WITH_EVIDENCE"
+      ]
+    }
+  },
+  "repair_budget": {
+    "estimated_prompt_tokens": 2629,
+    "reserved_output_tokens": 1024,
+    "reserved_repair_tokens": 0,
+    "total_required_tokens": 3653,
+    "effective_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok"
+  }
+}

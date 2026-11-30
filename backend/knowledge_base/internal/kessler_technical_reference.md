@@ -95,3 +95,11 @@
 3. **Heuristic Completeness:** Conjunction and secondary screening use engineering heuristics (finite grids, `0.022 km/s^2` relative acceleration bound) rather than certified completeness guarantees.
 4. **24-Hour Workload C Verification Status:** Both 24-hour Workload C synthetic benchmark fixtures evaluated previously produced zero suitable finalists from twelve evaluated candidates (`no_suitable_candidate` due to 24-hour SGP4-vs-`CENTRAL_PLUS_J2` drag disagreement on `25544`). Final Step 4 24-hour integrated performance validation remains **unverified**.
 5. **Model Fidelity:** Backend model results are deterministic software outputs under simplified dynamics (`CENTRAL_PLUS_J2` / SGP4) and are **not** guaranteed physical ground truth.
+
+---
+
+## 11. Hybrid Deterministic Scientific Authority & AI Flight Director (Step 6)
+
+- **Deterministic Authority Boundary:** `decision_support_service.py`, `intent_routing_service.py`, `grounded_context_service.py`, and `grounded_validation_service.py` keep all satellite identity, orbital elements, estimated two-body perigee/apogee altitudes, conjunction TCA/separation/relative velocity, heuristic risk classification, maneuver suitability (`no_suitable_candidate` vs. evaluated), secondary-screening completeness (`complete`, `partial`, `failed`), and `operationally_approved=False` under deterministic backend control.
+- **Intent-Based Execution:** Deterministic factual queries execute with `SUCCEEDED_DETERMINISTIC` (`include_rag_evidence=False`, zero LLM inference); conceptual `general_scientific` queries use grounded RAG + `qwen3:4b-instruct`; mixed analytical queries preserve deterministic conclusions via `PARTIAL_RESULTS` if LLM explanation fails or is rejected.
+- **Known Limitations:** Evaluation-contract mismatch in preserved `phase6d_eval_report.json` (`17/23` automated passes, unmet acceptance targets), heuristic abstention classification (`is_abstention`), two-body estimated perigee/apogee values, `64.29%` grounded LLM success (`0%` multi-turn evaluation accuracy, `20.91s` warm latency), and graceful deterministic fallback. Kessler is not operationally flight-ready and does not guarantee hallucination prevention.

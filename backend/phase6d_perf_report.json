@@ -1,0 +1,66 @@
+{
+  "execution_status": "succeeded",
+  "validation_status": "reference_validated",
+  "wall_clock_ms": 49234.000000004016,
+  "stage_timings_ms": {
+    "context_resolution_ms": 0.0,
+    "retrieval_ms": 21828.00000000134,
+    "assembly_ms": 16.00000000325963,
+    "llm_inference_ms": 27110.000000000582,
+    "validation_ms": 14.999999999417923,
+    "revalidation_ms": 0.0
+  },
+  "idle_lightweight_physics_ms": 15.999999995983671,
+  "idle_lightweight_physics_norad_id": 25544,
+  "overlapping_lightweight_physics_ms": 16.00000000325963,
+  "overlapping_lightweight_physics_norad_id": 25544,
+  "api_chat_ms": 13265.999999995984,
+  "api_chat_status": 200,
+  "concurrent_api_statuses": [
+    429,
+    429,
+    200,
+    429
+  ],
+  "session_stats": {
+    "active_sessions": 5,
+    "estimated_memory_bytes": 3207,
+    "initialized": 1
+  },
+  "memory": {
+    "sampling_interval_seconds": 0.25,
+    "backend_rss_sample_count": 45,
+    "peak_backend_rss_mb": 2279.6796875,
+    "ollama_rss_sample_count": 45,
+    "peak_ollama_rss_mb": 24.75,
+    "gpu_vram_sample_count": 45,
+    "peak_gpu_vram_used_mb": 2338.0,
+    "memory_note": "Process working sets (Windows WorkingSetSize) and GPU VRAM are reported separately without summing shared pages."
+  },
+  "usage": {
+    "prompt_tokens": 1685,
+    "completion_tokens": 507,
+    "total_tokens": 2192,
+    "reasoning_tokens": null,
+    "estimated_prompt_tokens": 2608,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "budget": {
+    "retrieved_evidence_count": 4,
+    "selected_evidence_count": 2,
+    "omitted_evidence_count": 2,
+    "context_selection_reason": "partial_evidence_retained_due_to_context_budget",
+    "estimated_prompt_tokens": 2608,
+    "reserved_output_tokens": 1024,
+    "effective_context_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true,
+    "actual_prompt_tokens": 1685,
+    "actual_completion_tokens": 507,
+    "actual_total_tokens": 2192
+  },
+  "warnings": [
+    "Offline mode active: serving offline cached 'iss' data without external requests."
+  ]
+}

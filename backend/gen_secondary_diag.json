@@ -1,0 +1,103 @@
+{
+  "request_id": "13928b35f106403c",
+  "scenario": "general_scientific_explanation",
+  "execution_status": "failed",
+  "server_claim_basis": "unavailable_evidence",
+  "final_validation": {
+    "status": "rejected",
+    "schema_valid": true,
+    "references_valid": true,
+    "numeric_checks_passed": true,
+    "safety_checks_passed": true,
+    "substantive_answer_passed": false,
+    "invalid_fact_refs": [],
+    "invalid_evidence_refs": [],
+    "numeric_mismatch_details": [],
+    "safety_violation_details": [],
+    "substantive_failure_details": [
+      "MISSING_EVIDENCE_REFERENCES_WITH_EVIDENCE"
+    ]
+  },
+  "error": {
+    "code": "invalid_response",
+    "message": "Deterministic validation rejected output: MISSING_EVIDENCE_REFERENCES_WITH_EVIDENCE",
+    "retryable": false,
+    "provider_status_code": 200
+  },
+  "actual_provider_usage": {
+    "prompt_tokens": 1316,
+    "completion_tokens": 278,
+    "total_tokens": 1594,
+    "reasoning_tokens": null,
+    "estimated_prompt_tokens": 2454,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "stage_timings_ms": {
+    "context_resolution_ms": 0.0,
+    "retrieval_ms": 21437.000000005355,
+    "assembly_ms": 15.999999995983671,
+    "llm_inference_ms": 14421.000000002095,
+    "validation_ms": 0.0
+  },
+  "selected_evidence_ids": [
+    {
+      "evidence_ref_id": "E1",
+      "chunk_id": "65e47a2a80056322cf89"
+    },
+    {
+      "evidence_ref_id": "E2",
+      "chunk_id": "8d46eb705967eda7a3d9"
+    },
+    {
+      "evidence_ref_id": "E3",
+      "chunk_id": "578089eee6f6dd076aaa"
+    }
+  ],
+  "omitted_evidence_ids": [
+    {
+      "evidence_ref_id": "E4",
+      "chunk_id": "6a34d61edfe7f7dc4489"
+    }
+  ],
+  "context_selection_reason": "partial_evidence_retained_due_to_context_budget",
+  "initial_budget": {
+    "estimated_prompt_tokens": 2454,
+    "reserved_output_tokens": 1024,
+    "effective_context_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok",
+    "is_approximate": true
+  },
+  "repair_status": "attempted_failed",
+  "sanitized_rejected_payload": {
+    "summary": "Secondary conjunction screening is necessary to verify that a collision avoidance maneuver does not introduce new or unexpected close approaches with other on-orbit objects, especially when the secondary object is maneuverable. This ensures the post-maneuver trajectory remains safe by accounting for potential trajectory changes and validating that all conjunction risks remain below acceptable thresholds.",
+    "explanation": "Secondary conjunction screening is necessary after planning a collision avoidance maneuver because the maneuver may create new or unexpected close approaches with other on-orbit objects, especially when the secondary object is maneuverable. The original ephemeris may not account for potential trajectory changes by the secondary spacecraft, and a new screening ensures that the post-maneuver trajectory remains safe. This is particularly important because the maneuver could introduce ancillary conj",
+    "referenced_fact_ids": []
+  },
+  "initial_validation_failure": {
+    "error_message": "Deterministic validation rejected output: MISSING_EVIDENCE_REFERENCES_WITH_EVIDENCE",
+    "validation": {
+      "status": "rejected",
+      "schema_valid": true,
+      "references_valid": true,
+      "numeric_checks_passed": true,
+      "safety_checks_passed": true,
+      "substantive_answer_passed": false,
+      "invalid_fact_refs": [],
+      "invalid_evidence_refs": [],
+      "numeric_mismatch_details": [],
+      "safety_violation_details": [],
+      "substantive_failure_details": [
+        "MISSING_EVIDENCE_REFERENCES_WITH_EVIDENCE"
+      ]
+    }
+  },
+  "repair_budget": {
+    "estimated_prompt_tokens": 2565,
+    "reserved_output_tokens": 1024,
+    "reserved_repair_tokens": 0,
+    "total_required_tokens": 3589,
+    "effective_budget_tokens": 4096,
+    "counting_method": "conservative_char_heuristic_3c_per_tok"
+  }
+}
