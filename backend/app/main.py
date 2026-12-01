@@ -9,10 +9,11 @@ endpoint.
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from app.config import API_VERSION
+from app.config import API_VERSION, KESSLER_CORS_ORIGINS, KESSLER_MAX_REQUEST_BODY_BYTES
 from app.models.satellite import HealthResponse
 from app.routers.ai_router import router as ai_router
 from app.routers.collision_router import router as collision_router
@@ -95,14 +96,30 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS — allow everything for local development; tighten before production.
+# CORS — configurable via KESSLER_CORS_ORIGINS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=KESSLER_CORS_ORIGINS,
     allow_credentials=False,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _enforce_request_size_limit(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH"}:
+        cl_raw = request.headers.get("content-length")
+        if cl_raw is not None:
+            try:
+                if int(cl_raw) > KESSLER_MAX_REQUEST_BODY_BYTES:
+                    return JSONResponse(
+                        status_code=413,
+                        content={"detail": f"Request body exceeds limit of {KESSLER_MAX_REQUEST_BODY_BYTES} bytes."},
+                    )
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+    return await call_next(request)
 
 # Mount routers
 app.include_router(ai_router)
@@ -127,3 +144,37 @@ app.include_router(knowledge_router)
 def health_check():
     """Return basic API status information."""
     return HealthResponse(version=API_VERSION)
+
+
+@app.get(
+    "/health",
+    response_model=HealthResponse,
+    tags=["Health"],
+    summary="API liveness check",
+)
+def liveness_check():
+    return HealthResponse(version=API_VERSION)
+
+
+@app.get(
+    "/ready",
+    tags=["Health"],
+    summary="API readiness check",
+)
+def readiness_check():
+    from app.services import satellite_service, session_context_service
+
+    summary = satellite_service.get_summary()
+    stats = session_context_service.get_session_stats()
+    if not stats["initialized"]:
+        raise HTTPException(status_code=503, detail="Session store is not initialized.")
+    if summary["total_tracked"] == 0 and satellite_service._is_offline_mode():
+        raise HTTPException(status_code=503, detail="Offline mode active with empty satellite catalog.")
+    return {
+        "status": "ready",
+        "version": API_VERSION,
+        "total_tracked": summary["total_tracked"],
+        "data_source_status": satellite_service.get_data_source_status(),
+        "offline_mode": satellite_service._is_offline_mode(),
+        "session_store_initialized": bool(stats["initialized"]),
+    }

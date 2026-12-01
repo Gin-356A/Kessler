@@ -56,3 +56,8 @@ backend/knowledge_base/eval_reports/
 *.failed.json
 *.partial.json
 *.tmp
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local

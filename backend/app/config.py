@@ -601,4 +601,18 @@ AI_THINKING_MODE: str = os.getenv("AI_THINKING_MODE", "off")
 AI_OLLAMA_KEEP_ALIVE: str = os.getenv("AI_OLLAMA_KEEP_ALIVE", "5m")
 AI_TOKENIZER_DIR: str = os.getenv("AI_TOKENIZER_DIR", "")
 
+def _parse_cors_origins(raw: str) -> list[str]:
+    items = [o.strip() for o in raw.split(",") if o.strip()]
+    return items or ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+KESSLER_CORS_ORIGINS: list[str] = _parse_cors_origins(
+    os.getenv(
+        "KESSLER_CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+    )
+)
+KESSLER_MAX_REQUEST_BODY_BYTES: int = _parse_int_env(
+    "KESSLER_MAX_REQUEST_BODY_BYTES", "1048576", minimum=4096
+)
+
 validate_config()
