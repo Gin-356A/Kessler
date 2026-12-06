@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MotionConfig } from 'framer-motion';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Footer } from '@/components/layout/Footer';
@@ -233,6 +234,11 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByRole('link', { name: 'Sources' })).toHaveAttribute('href', 'https://celestrak.org/');
     expect(screen.getByRole('link', { name: 'API docs' })).toHaveAttribute('href', expect.stringMatching(/\/docs$/));
     expect(screen.getByRole('button', { name: /Replay intro/i })).toBeInTheDocument();
+    const stillToggle = screen.getByRole('button', { name: /Landing: still version/i });
+    expect(stillToggle).toBeInTheDocument();
+    expect(stillToggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(stillToggle);
+    expect(stillToggle).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText('qwen2.5:7b-instruct')).toBeInTheDocument();
   });
 
@@ -1194,10 +1200,35 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByText('Every fragment became another object to avoid.')).toBeInTheDocument();
     expect(screen.getByText(/Kessler syndrome/i)).toBeInTheDocument();
     expect(screen.getByText(/Kessler tracks 600 of them\./i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Skip to app/i })).toBeInTheDocument();
+    const skipIntroBtn = screen.getByRole('button', { name: 'Skip intro' });
+    expect(skipIntroBtn).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pause video' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip video' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip to app' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Still view/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Jump to scene/i })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Enter orbital picture/i }));
+    const videoStage = document.getElementById('landing-video-stage');
+    expect(videoStage?.querySelectorAll('button')).toHaveLength(2);
+
+    fireEvent.click(skipIntroBtn);
     expect(screen.getByTestId('landing-tab')).toHaveTextContent('earth-orbit');
+  });
+
+  it('activates landing still mode automatically when prefers-reduced-motion is enabled', () => {
+    renderWithProvider(
+      <MotionConfig reducedMotion="always">
+        <LandingView
+          summary={SAMPLE_SUMMARY}
+          satellites={[SAMPLE_RECORD]}
+          positions={[SAMPLE_POS]}
+          offlineMode={false}
+          renderGlobe={false}
+        />
+      </MotionConfig>,
+    );
+    expect(screen.getByRole('button', { name: 'Play video' })).toBeInTheDocument();
+    expect(screen.getAllByText('One collision can make more.').length).toBeGreaterThanOrEqual(2);
   });
 
   it('batch-assesses all 105 screened conjunction events in chunks of 100 so risk tier totals match', async () => {

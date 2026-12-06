@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Globe2, Pause, Play, ShieldAlert, SkipForward } from 'lucide-react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfigContext, motion, useReducedMotion } from 'framer-motion';
+import { Globe2, Pause, Play, ShieldAlert } from 'lucide-react';
 import { CesiumGlobe } from '@/components/globe/CesiumGlobe';
 import { GlobeErrorBoundary } from '@/components/globe/GlobeErrorBoundary';
 import { MOTION_EASE } from '@/components/ui/motion';
@@ -20,6 +20,17 @@ const VIDEO_MOMENTS = [
   'One collision can make more.',
 ] as const;
 
+const SCROLL_SCENES = [
+  { threshold: 0, label: '10 February 2009' },
+  { threshold: 0.14, label: 'Kessler syndrome' },
+  { threshold: 0.30, label: 'Tracked catalog' },
+  { threshold: 0.47, label: 'Close approaches' },
+  { threshold: 0.63, label: 'Risk priority' },
+  { threshold: 0.78, label: 'Avoidance maneuvers' },
+  { threshold: 0.91, label: 'Orbital picture' },
+] as const;
+
+const LANDING_MARGIN = 'px-4 md:px-6 lg:px-12';
 const DEFAULT_VIDEO_DURATION_S = 18.37;
 
 function StaticOrbitalBackdrop({ activeScreen }: { activeScreen: number }) {
@@ -104,20 +115,32 @@ export function LandingView({
   renderGlobe?: boolean;
   onLandingProgressChange?: (progress: number) => void;
 }) {
-  const { setActiveTab, setLandingTargetProgress } = useMissionControl();
-  const prefersReduced = useReducedMotion();
+  const { setActiveTab, setLandingTargetProgress, landingStillMode } = useMissionControl();
+  const fmReduced = useReducedMotion();
+  const motionCfg = useContext(MotionConfigContext);
+  const mediaReduced =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false;
+  const prefersReduced = Boolean(fmReduced || mediaReduced || motionCfg?.reducedMotion === 'always');
   const storyRef = useRef<HTMLDivElement | null>(null);
   const progressFillRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const activeScreenRef = useRef<number>(0);
+  const inScrollStageRef = useRef<boolean>(false);
+  const videoProgressRef = useRef<number>(0);
+  const scrollProgressRef = useRef<number>(0);
+  const endTransitionTimerRef = useRef<number | null>(null);
+  const sceneToastTimerRef = useRef<number | null>(null);
 
   const [activeScreen, setActiveScreen] = useState(0);
-  const [stillMode, setStillMode] = useState(false);
-  const [videoPlaying, setVideoPlaying] = useState(!prefersReduced);
+  const [inScrollStage, setInScrollStage] = useState(false);
+  const [sceneLabelVisible, setSceneLabelVisible] = useState(false);
+  const [videoPlaying, setVideoPlaying] = useState(() => !prefersReduced && !landingStillMode);
+  const [videoEnded, setVideoEnded] = useState(false);
   const [videoAvailable, setVideoAvailable] = useState(true);
   const [videoDuration, setVideoDuration] = useState(DEFAULT_VIDEO_DURATION_S);
   const [momentIndex, setMomentIndex] = useState(0);
-  const [videoSkipped, setVideoSkipped] = useState(false);
 
   const webglAvailable = useMemo(() => {
     if (typeof document === 'undefined') return false;
@@ -129,9 +152,60 @@ export function LandingView({
     }
   }, []);
 
+  const isSlowDevice = useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    const nav = navigator as Navigator & {
+      deviceMemory?: number;
+      connection?: { saveData?: boolean; effectiveType?: string };
+    };
+    if (nav.connection?.saveData) return true;
+    if (nav.connection?.effectiveType === '2g' || nav.connection?.effectiveType === 'slow-2g') return true;
+    if (typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency <= 2) return true;
+    if (typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 2) return true;
+    return false;
+  }, []);
+
   const isSmallScreen = typeof window !== 'undefined' && window.innerWidth < 768;
-  const useStaticVersion = Boolean(prefersReduced || !webglAvailable || stillMode || isSmallScreen);
-  const showStaticStatementList = Boolean(prefersReduced || !videoPlaying || !videoAvailable || videoSkipped);
+  const useStaticVersion = Boolean(prefersReduced || !webglAvailable || landingStillMode || isSlowDevice || isSmallScreen);
+  const showStaticStatementList = Boolean(
+    prefersReduced || landingStillMode || (!videoPlaying && !videoEnded) || !videoAvailable,
+  );
+
+  const applyProgressScale = useCallback((frac: number) => {
+    if (progressFillRef.current) {
+      const clamped = Math.min(1, Math.max(0, Number.isFinite(frac) ? frac : 0));
+      progressFillRef.current.style.transform = `scaleX(${clamped.toFixed(4)})`;
+    }
+  }, []);
+
+  const showTransientSceneName = useCallback(() => {
+    if (sceneToastTimerRef.current !== null) {
+      window.clearTimeout(sceneToastTimerRef.current);
+    }
+    setSceneLabelVisible(true);
+    sceneToastTimerRef.current = window.setTimeout(() => {
+      setSceneLabelVisible(false);
+      sceneToastTimerRef.current = null;
+    }, 2000);
+  }, []);
+
+  useEffect(() => {
+    if (prefersReduced || landingStillMode) {
+      setVideoPlaying(false);
+      videoRef.current?.pause();
+    }
+  }, [prefersReduced, landingStillMode]);
+
+  useEffect(() => {
+    return () => {
+      if (endTransitionTimerRef.current !== null) {
+        window.clearTimeout(endTransitionTimerRef.current);
+      }
+      if (sceneToastTimerRef.current !== null) {
+        window.clearTimeout(sceneToastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Sync scroll progress cleanly across the 7 Daylight scroll scenes (0..6)
   useEffect(() => {
@@ -146,12 +220,26 @@ export function LandingView({
       const rect = el.getBoundingClientRect();
       const scrollable = Math.max(1, el.offsetHeight - window.innerHeight);
       const raw = Math.min(1, Math.max(0, -rect.top / scrollable));
+      const nowInScroll = rect.top <= window.innerHeight * 0.45;
 
+      scrollProgressRef.current = raw;
       setLandingTargetProgress(raw);
       onLandingProgressChange?.(raw);
 
-      if (progressFillRef.current) {
-        progressFillRef.current.style.transform = `scaleX(${raw.toFixed(4)})`;
+      if (nowInScroll !== inScrollStageRef.current) {
+        inScrollStageRef.current = nowInScroll;
+        setInScrollStage(nowInScroll);
+        if (nowInScroll) {
+          showTransientSceneName();
+        } else {
+          setSceneLabelVisible(false);
+        }
+      }
+
+      if (nowInScroll) {
+        applyProgressScale(raw);
+      } else {
+        applyProgressScale(videoProgressRef.current);
       }
 
       const nextScreen =
@@ -172,6 +260,9 @@ export function LandingView({
       if (nextScreen !== activeScreenRef.current) {
         activeScreenRef.current = nextScreen;
         setActiveScreen(nextScreen);
+        if (nowInScroll) {
+          showTransientSceneName();
+        }
       }
     };
 
@@ -190,13 +281,27 @@ export function LandingView({
       window.removeEventListener('scroll', scheduleUpdate);
       window.removeEventListener('resize', scheduleUpdate);
     };
-  }, [onLandingProgressChange, setLandingTargetProgress]);
+  }, [applyProgressScale, onLandingProgressChange, setLandingTargetProgress, showTransientSceneName]);
 
-  // Fallback timer advance when headless / muted video is active so timed statements progress seamlessly even before video frames tick
+  // Smooth compositor progress bar & moment progression during video playback
   useEffect(() => {
-    if (showStaticStatementList || videoPlaying === false) return undefined;
+    if (!videoPlaying || !videoAvailable) return undefined;
+    let rafId = 0;
+    const tick = () => {
+      const v = videoRef.current;
+      if (v && Number.isFinite(v.duration) && v.duration > 0) {
+        const frac = Math.min(1, Math.max(0, v.currentTime / v.duration));
+        videoProgressRef.current = frac;
+        if (!inScrollStageRef.current) {
+          applyProgressScale(frac);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+
     const stepMs = Math.max(2500, (videoDuration / 3) * 1000);
-    const id = window.setInterval(() => {
+    const intervalId = window.setInterval(() => {
       const v = videoRef.current;
       if (v && Number.isFinite(v.duration) && v.duration > 0 && !v.paused) {
         const frac = v.currentTime / v.duration;
@@ -205,16 +310,38 @@ export function LandingView({
         setMomentIndex((prev) => (prev < 2 ? prev + 1 : 2));
       }
     }, Math.min(stepMs, 500));
-    return () => window.clearInterval(id);
-  }, [showStaticStatementList, videoPlaying, videoDuration]);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearInterval(intervalId);
+    };
+  }, [applyProgressScale, videoAvailable, videoDuration, videoPlaying]);
+
+  const scrollToScreen = useCallback(
+    (idx: number) => {
+      const targetEl = document.getElementById(`landing-screen-${idx}`);
+      targetEl?.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth' });
+    },
+    [prefersReduced],
+  );
 
   const toggleIntroVideo = () => {
+    if (endTransitionTimerRef.current !== null) {
+      window.clearTimeout(endTransitionTimerRef.current);
+      endTransitionTimerRef.current = null;
+    }
     const next = !videoPlaying;
+    if (next && !videoAvailable) {
+      setVideoAvailable(true);
+    }
     setVideoPlaying(next);
     const v = videoRef.current;
     if (!v) return;
     if (next) {
-      setVideoSkipped(false);
+      setVideoEnded(false);
+      if (v.ended) {
+        v.currentTime = 0;
+      }
       v.play().catch(() => {
         // Offline / browser autoplay policy fallback
       });
@@ -224,13 +351,30 @@ export function LandingView({
   };
 
   const enterOrbitalPicture = () => {
+    if (endTransitionTimerRef.current !== null) {
+      window.clearTimeout(endTransitionTimerRef.current);
+      endTransitionTimerRef.current = null;
+    }
     setActiveTab('earth-orbit');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  const scrollToScreen = (idx: number) => {
-    const targetEl = document.getElementById(`landing-screen-${idx}`);
-    targetEl?.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth' });
+  const handleVideoEnded = () => {
+    videoProgressRef.current = 1;
+    if (!inScrollStageRef.current) {
+      applyProgressScale(1);
+    }
+    setVideoEnded(true);
+    setVideoPlaying(false);
+    if (endTransitionTimerRef.current !== null) {
+      window.clearTimeout(endTransitionTimerRef.current);
+    }
+    endTransitionTimerRef.current = window.setTimeout(() => {
+      endTransitionTimerRef.current = null;
+      if (!inScrollStageRef.current && !prefersReduced) {
+        scrollToScreen(0);
+      }
+    }, prefersReduced ? 0 : 900);
   };
 
   const hasCatalogData = summary !== undefined || satellites.length > 0;
@@ -238,7 +382,7 @@ export function LandingView({
 
   return (
     <div id="main-workspace" className="relative flex-1 bg-transparent text-[#0B1220]">
-      {/* Persistent Daylight Cesium Earth (with dark film faded into pure white above scroll scenes) */}
+      {/* Persistent Daylight Cesium Earth */}
       {useStaticVersion ? (
         <StaticOrbitalBackdrop activeScreen={activeScreen} />
       ) : renderGlobe ? (
@@ -252,78 +396,17 @@ export function LandingView({
         </div>
       ) : null}
 
-      {/* Floating Minimal Header Navigation & Step Progress Dots */}
-      <div className="pointer-events-none fixed inset-x-0 top-0 z-40 px-4 sm:px-8 pt-4">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3">
-          <div className="glass-nav pointer-events-auto relative overflow-hidden inline-flex items-center gap-4 rounded-2xl px-4 py-2 text-base">
-            <div
-              ref={progressFillRef}
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] origin-left bg-[#0B1220] will-change-transform"
-              style={{ transform: 'scaleX(0)' }}
-            />
-            <span className="font-display text-lg font-semibold text-[#0B1220]">Kessler</span>
-            <nav aria-label="Introduction progress" className="hidden md:flex items-center gap-2">
-              {[0, 1, 2, 3, 4, 5, 6].map((step) => (
-                <button
-                  key={step}
-                  type="button"
-                  onClick={() => scrollToScreen(step)}
-                  aria-label={`Jump to scene ${step + 1}`}
-                  aria-current={activeScreen === step ? 'step' : undefined}
-                  className={cn(
-                    'h-2.5 rounded-full transition-all cursor-pointer',
-                    activeScreen === step ? 'w-8 bg-[#0B1220]' : 'w-2.5 bg-[#0B1220]/25 hover:bg-[#0B1220]/55',
-                  )}
-                />
-              ))}
-            </nav>
-          </div>
-
-          <div className="pointer-events-auto flex items-center gap-2.5">
-            {webglAvailable && !prefersReduced && !isSmallScreen ? (
-              <Button
-                size="sm"
-                variant="glass"
-                onClick={() => setStillMode((v) => !v)}
-                className="rounded-xl shadow-sm"
-              >
-                {stillMode ? (
-                  <>
-                    <Play className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
-                    <span>3D scene</span>
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-4 w-4 text-[#3B4558]" aria-hidden="true" />
-                    <span>Still view</span>
-                  </>
-                )}
-              </Button>
-            ) : null}
-            <Button
-              size="md"
-              variant="ink"
-              onClick={enterOrbitalPicture}
-              className="rounded-xl shadow-sm"
-            >
-              <span>Skip to app</span>
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      {/* Part 1: Fullscreen Opening Video Stage fading cleanly into pure white */}
+      {/* Part 1: Fullscreen Opening Video Stage */}
       <section
         id="landing-video-stage"
         aria-label="Orbital congestion introduction video"
-        className="relative z-20 min-h-[100dvh] w-full flex flex-col justify-between bg-[#0B1220] overflow-hidden"
+        className="relative z-20 min-h-[100dvh] w-full flex flex-col justify-between bg-[#000000] overflow-hidden"
       >
-        <div aria-hidden="true" className="absolute inset-0 bg-[#0B1220]">
+        <div aria-hidden="true" className="absolute inset-0 bg-[#000000] overflow-hidden">
           {videoAvailable ? (
             <video
               ref={videoRef}
-              autoPlay={!prefersReduced}
+              autoPlay={!prefersReduced && !landingStillMode}
               muted
               playsInline
               preload="auto"
@@ -336,13 +419,21 @@ export function LandingView({
                 const v = e.currentTarget;
                 const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : videoDuration;
                 const frac = Math.min(1, Math.max(0, v.currentTime / d));
+                videoProgressRef.current = frac;
+                if (!inScrollStageRef.current) {
+                  applyProgressScale(frac);
+                }
                 setMomentIndex(frac < 1 / 3 ? 0 : frac < 2 / 3 ? 1 : 2);
               }}
-              onEnded={() => scrollToScreen(0)}
-              onError={() => setVideoAvailable(false)}
+              onEnded={handleVideoEnded}
+              onError={() => {
+                setVideoAvailable(false);
+                setVideoPlaying(false);
+              }}
               className={cn(
-                'h-full w-full object-cover opacity-90 transition-opacity duration-700',
-                !videoPlaying && 'opacity-50',
+                'h-full w-full object-cover object-center scale-[1.16] origin-[50%_100%] transition-opacity ease-out',
+                prefersReduced ? 'duration-150' : 'duration-[900ms]',
+                videoEnded ? 'opacity-0' : videoPlaying ? 'opacity-90' : 'opacity-60',
               )}
             >
               <source src="/media/all_trackable_1080p60.mp4" type="video/mp4" />
@@ -351,12 +442,12 @@ export function LandingView({
             <img
               src="/media/all_trackable_poster.jpg"
               alt=""
-              className="h-full w-full object-cover opacity-90"
+              className="h-full w-full object-cover object-center scale-[1.16] origin-[50%_100%] opacity-90"
             />
           )}
-          {/* Subtle scrim only where white text sits; smooth fade into pure Daylight #FFFFFF bottom edge */}
-          <div className="absolute inset-x-0 top-0 h-40 bg-gradient-to-b from-[#0B1220]/55 to-transparent" />
-          <div className="absolute inset-x-0 bottom-0 h-[55%] bg-gradient-to-b from-transparent via-[#0B1220]/65 to-[#FFFFFF]" />
+          {/* Subtle top legibility scrim and soft bottom black gradient (65% -> transparent over bottom 35%) */}
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#000000]/50 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[35%] bg-gradient-to-t from-[#000000]/65 to-transparent" />
         </div>
 
         {/* Accessible screen reader script always present */}
@@ -366,8 +457,31 @@ export function LandingView({
           ))}
         </ol>
 
-        <div className="relative z-10 flex-1 flex flex-col justify-end mx-auto w-full max-w-[1440px] px-6 sm:px-10 md:px-16 pb-20 pt-32 space-y-10">
-          <div className="max-w-4xl">
+        {/* Top-left plain white Kessler wordmark aligned on shared margin */}
+        <header className={cn('relative z-10 w-full pt-6 md:pt-8 lg:pt-10', LANDING_MARGIN)}>
+          <div className="inline-flex items-center gap-3">
+            <svg viewBox="0 0 28 28" className="h-7 w-7 text-[#FFFFFF]" fill="none" aria-hidden="true">
+              <circle cx="14" cy="14" r="5.2" stroke="currentColor" strokeWidth="1.6" />
+              <ellipse
+                cx="14"
+                cy="14"
+                rx="11.2"
+                ry="4"
+                transform="rotate(-24 14 14)"
+                stroke="currentColor"
+                strokeWidth="1.4"
+              />
+              <circle cx="23" cy="10" r="2" fill="currentColor" />
+            </svg>
+            <span className="font-display text-lg font-semibold tracking-tight text-[#FFFFFF]">
+              Kessler
+            </span>
+          </div>
+        </header>
+
+        {/* Bottom overlay: left-aligned headline (48px above controls) + 2 controls & credit */}
+        <div className={cn('relative z-10 w-full pb-8 md:pb-10 pt-16', LANDING_MARGIN)}>
+          <div className="max-w-4xl mb-12">
             {showStaticStatementList ? (
               <ol className="space-y-4">
                 {VIDEO_MOMENTS.map((line, i) => (
@@ -384,7 +498,7 @@ export function LandingView({
               </ol>
             ) : (
               <div className="min-h-[120px] sm:min-h-[140px] flex items-end">
-                <AnimatePresence mode="wait">
+                <AnimatePresence mode="wait" initial={false}>
                   <motion.h1
                     key={momentIndex}
                     initial={prefersReduced ? false : { opacity: 0, y: 12 }}
@@ -400,31 +514,66 @@ export function LandingView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                size="md"
-                variant="white"
-                onClick={() => {
-                  setVideoSkipped(true);
-                  scrollToScreen(0);
-                }}
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <button
+                type="button"
+                aria-label={videoPlaying ? 'Pause video' : 'Play video'}
+                onClick={toggleIntroVideo}
+                className="landing-glass-control h-12 w-12 min-h-12 min-w-12 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer select-none"
               >
-                <SkipForward className="h-4 w-4" aria-hidden="true" />
-                <span>Skip video</span>
-              </Button>
-              <Button size="md" variant="glass" onClick={toggleIntroVideo}>
-                {videoPlaying ? <Pause className="h-4 w-4" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />}
-                <span>{videoPlaying ? 'Pause video' : 'Play video'}</span>
-              </Button>
+                {videoPlaying ? (
+                  <Pause className="h-5 w-5" aria-hidden="true" />
+                ) : (
+                  <Play className="h-5 w-5 translate-x-[1px]" aria-hidden="true" />
+                )}
+              </button>
+              <span className="text-[14px] leading-snug text-[#FFFFFF]/80 max-w-[175px] sm:max-w-none">
+                Video: NASA&apos;s Scientific Visualization Studio
+              </span>
             </div>
 
-            <span className="rounded-lg bg-[#0B1220]/55 px-3 py-1.5 text-sm text-[#FFFFFF]/90">
-              Video: NASA&apos;s Scientific Visualization Studio
-            </span>
+            <button
+              type="button"
+              onClick={enterOrbitalPicture}
+              className="landing-solid-control h-14 min-h-14 rounded-full bg-[#FFFFFF] px-6 text-[16px] font-semibold leading-none text-[#0B1220] hover:bg-[#FFFFFF]/90 inline-flex items-center justify-center shrink-0 cursor-pointer select-none whitespace-nowrap"
+            >
+              Skip intro
+            </button>
           </div>
         </div>
       </section>
+
+      {/* Single 2px bottom-edge progress bar (video progress -> scroll scene ticks & transient label) */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          'pointer-events-none fixed inset-x-0 bottom-0 z-40 transition-colors duration-300',
+          inScrollStage ? 'h-12 flex flex-col justify-end bg-gradient-to-t from-[#000000]/65 to-transparent' : '',
+        )}
+      >
+        {inScrollStage && sceneLabelVisible ? (
+          <div className={cn('mb-2.5 text-[14px] font-medium leading-none text-[#FFFFFF]/80', LANDING_MARGIN)}>
+            {SCROLL_SCENES[activeScreen]?.label ?? ''}
+          </div>
+        ) : null}
+        <div className="relative h-[2px] w-full bg-[#FFFFFF]/20">
+          <div
+            ref={progressFillRef}
+            className="h-full w-full origin-left bg-[#FFFFFF]/90 will-change-transform"
+            style={{ transform: 'scaleX(0)' }}
+          />
+          {inScrollStage
+            ? SCROLL_SCENES.map((scene) => (
+                <span
+                  key={scene.label}
+                  className="absolute bottom-0 h-2 w-px bg-[#FFFFFF]/70"
+                  style={{ left: `${scene.threshold * 100}%` }}
+                />
+              ))
+            : null}
+        </div>
+      </div>
 
       {/* Part 2: Scroll Narrative Stages Over Daylight Cesium Earth (Screens 0..6) */}
       <div ref={storyRef} className="relative z-10">

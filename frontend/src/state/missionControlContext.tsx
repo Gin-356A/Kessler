@@ -94,6 +94,8 @@ interface MissionControlContextValue {
   landingProgressRef: React.MutableRefObject<number>;
   setLandingTargetProgress: (p: number) => void;
   subscribeLandingProgress: (cb: (p: number) => void) => () => void;
+  landingStillMode: boolean;
+  setLandingStillMode: (v: boolean) => void;
   selectedNoradId: number | null;
   selectSatellite: (noradId: number | null) => void;
   secondaryNoradId: number | null;
@@ -206,6 +208,7 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
   const [leftPanelOpen, setLeftPanelOpen] = useState(false);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [landingStillMode, setLandingStillMode] = useState(false);
 
   const landingProgressRef = useRef<number>(0);
   const landingListenersRef = useRef<Set<(p: number) => void>>(new Set());
@@ -440,6 +443,8 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       landingProgressRef,
       setLandingTargetProgress,
       subscribeLandingProgress,
+      landingStillMode,
+      setLandingStillMode,
       selectedNoradId,
       selectSatellite,
       secondaryNoradId,
@@ -515,6 +520,7 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       landingProgressRef,
       setLandingTargetProgress,
       subscribeLandingProgress,
+      landingStillMode,
       selectedNoradId,
       selectSatellite,
       secondaryNoradId,

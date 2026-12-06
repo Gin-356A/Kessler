@@ -703,7 +703,10 @@ describe('Airglow redesign interactive features', () => {
     const videoSource = videoStage?.querySelector('video source');
     expect(videoSource).toHaveAttribute('src', '/media/all_trackable_1080p60.mp4');
     expect(screen.getByText(/Video: NASA's Scientific Visualization Studio/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Skip video' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Skip intro' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip video' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Still view/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Jump to scene/i })).not.toBeInTheDocument();
 
     const pauseBtn = screen.getByRole('button', { name: 'Pause video' });
     fireEvent.click(pauseBtn);

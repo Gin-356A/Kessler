@@ -87,6 +87,8 @@ export function TopNavBar({
     latestScreening,
     setCommandPaletteOpen,
     getShareUrl,
+    landingStillMode,
+    setLandingStillMode,
   } = useMissionControl();
 
   const prefersReduced = useReducedMotion();
@@ -337,6 +339,25 @@ export function TopNavBar({
                       <RotateCcw className="h-4 w-4" aria-hidden="true" />
                       <span>Replay intro</span>
                     </button>
+                    <button
+                      type="button"
+                      aria-pressed={landingStillMode}
+                      onClick={() => setLandingStillMode(!landingStillMode)}
+                      className={cn(
+                        'glass-control-item min-h-12 flex w-full items-center justify-between gap-3 rounded-[14px] px-3.5 py-2.5 text-left text-base cursor-pointer',
+                        landingStillMode
+                          ? 'glass-active-pill text-[#0B1220] font-semibold'
+                          : 'text-[#0B1220] hover:bg-[#FFFFFF]',
+                      )}
+                    >
+                      <span className="inline-flex items-center gap-3">
+                        <Orbit className="h-4 w-4" aria-hidden="true" />
+                        <span>Landing: still version</span>
+                      </span>
+                      <span className="text-xs font-medium text-[#3B4558]">
+                        {landingStillMode ? 'On' : 'Off'}
+                      </span>
+                    </button>
                   </div>
 
                   {/* Live telemetry status inside More menu */}
@@ -510,6 +531,25 @@ export function TopNavBar({
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
               <span>Replay intro</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={landingStillMode}
+              onClick={() => setLandingStillMode(!landingStillMode)}
+              className={cn(
+                'glass-control-item min-h-12 flex w-full items-center justify-between gap-2.5 rounded-[14px] px-4 py-3 text-left text-base cursor-pointer',
+                landingStillMode
+                  ? 'glass-active-pill text-[#0B1220] font-semibold'
+                  : 'text-[#0B1220] hover:bg-[#FFFFFF]',
+              )}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Orbit className="h-4 w-4" aria-hidden="true" />
+                <span>Landing: still version</span>
+              </span>
+              <span className="text-xs font-medium text-[#3B4558]">
+                {landingStillMode ? 'On' : 'Off'}
+              </span>
             </button>
 
             <div className="rounded-xl border border-[#0B1220]/12 bg-[#FFFFFF]/80 px-4 py-3 text-sm space-y-1 tabular-nums">
