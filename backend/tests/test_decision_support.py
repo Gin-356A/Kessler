@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -48,6 +49,20 @@ from app.services import (
     secondary_screening_service,
     session_context_service,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_satellite_cache_db(tmp_path):
+    """Ensure tests in this module never read or mutate the workspace SQLite DB."""
+    db_file = tmp_path / "decision_support_cache.db"
+    with (
+        patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(db_file)),
+        patch.object(satellite_service, "KESSLER_OFFLINE_MODE", True),
+        patch.dict(os.environ, {"KESSLER_OFFLINE_MODE": "1"}),
+    ):
+        satellite_service.reset_cache(clear_persistent=False)
+        yield
+        satellite_service.reset_cache(clear_persistent=False)
 
 
 def _ai_settings(**kwargs) -> AISettings:
