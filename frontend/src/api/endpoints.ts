@@ -2,13 +2,31 @@ import { apiFetchJson } from '@/api/client';
 import { frontendEnv } from '@/lib/env';
 import type {
   AIStatusResponse,
+  BatchRiskAssessmentResponse,
+  CollisionScreenResponse,
+  DecisionSupportRequest,
+  DecisionSupportResponse,
+  FinalManeuverAssessmentRequest,
+  FinalManeuverAssessmentResponse,
   HealthResponse,
+  KnowledgeRetrievalResponse,
+  KnowledgeStatusResponse,
+  LatestCollisionSummaryResponse,
+  ManeuverSimulationResult,
   OrbitPredictionResponse,
   OrbitPositionsResponse,
+  PublicManeuverOptimizeRequest,
+  PublicManeuverOptimizeResponse,
+  PublicManeuverSimulateRequest,
+  PublicResultEnvelope,
+  ReadinessResponse,
   SatelliteCategory,
   SatelliteListResponse,
   SatelliteRecord,
   SatelliteSummaryResponse,
+  ScreeningMode,
+  SessionContextState,
+  SessionCreateResponse,
   SingleOrbitPositionResponse,
 } from '@/types/api';
 
@@ -35,6 +53,14 @@ const isOrbitPredictionResponse = (v: unknown): v is OrbitPredictionResponse =>
 export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
   const healthPath = frontendEnv.apiBaseUrl ? '/' : '/health';
   return apiFetchJson<HealthResponse>(healthPath, { signal, timeoutMs: 8000, validate: isHealthResponse });
+}
+
+export function fetchReadiness(signal?: AbortSignal): Promise<ReadinessResponse> {
+  return apiFetchJson<ReadinessResponse>('/ready', { signal, timeoutMs: 8000 });
+}
+
+export function fetchCollisionSummary(signal?: AbortSignal): Promise<LatestCollisionSummaryResponse> {
+  return apiFetchJson<LatestCollisionSummaryResponse>('/api/collisions/summary', { signal, timeoutMs: 10000 });
 }
 
 export function fetchSatelliteSummary(signal?: AbortSignal): Promise<SatelliteSummaryResponse> {
@@ -112,4 +138,167 @@ export function fetchOrbitTrajectory(
 
 export function fetchAiStatus(signal?: AbortSignal): Promise<AIStatusResponse> {
   return apiFetchJson<AIStatusResponse>('/api/ai/status?probe_provider=false', { signal, timeoutMs: 8000 });
+}
+
+export function fetchCollisionScreen(
+  params: {
+    mode: ScreeningMode;
+    startTime?: string | null;
+    horizonHours?: number;
+    coarseStepSeconds?: number;
+    thresholdKm?: number;
+    targetNoradId?: number | null;
+    category?: SatelliteCategory | null;
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<CollisionScreenResponse> {
+  const qs = new URLSearchParams();
+  qs.set('mode', params.mode);
+  if (params.startTime) qs.set('start_time', params.startTime);
+  if (params.horizonHours !== undefined) qs.set('horizon_hours', String(params.horizonHours));
+  if (params.coarseStepSeconds !== undefined) qs.set('coarse_step_seconds', String(params.coarseStepSeconds));
+  if (params.thresholdKm !== undefined) qs.set('threshold_km', String(params.thresholdKm));
+  if (params.mode === 'single_vs_all' && params.targetNoradId) {
+    qs.set('target_norad_id', String(params.targetNoradId));
+  }
+  if (params.category) qs.set('category', params.category);
+  if (params.limit !== undefined) qs.set('limit', String(params.limit));
+  return apiFetchJson<CollisionScreenResponse>(`/api/collisions/screen?${qs.toString()}`, {
+    signal,
+    timeoutMs: 35000,
+  });
+}
+
+export function assessConjunctionRisk(
+  params: { conjunctionEventIds: string[]; referenceTimeUtc?: string | null },
+  signal?: AbortSignal,
+): Promise<BatchRiskAssessmentResponse> {
+  return apiFetchJson<BatchRiskAssessmentResponse>('/api/risk/assess', {
+    method: 'POST',
+    body: {
+      conjunction_event_ids: params.conjunctionEventIds,
+      ...(params.referenceTimeUtc ? { reference_time_utc: params.referenceTimeUtc } : {}),
+    },
+    signal,
+    timeoutMs: 20000,
+  });
+}
+
+export function assessManeuver(
+  request: FinalManeuverAssessmentRequest,
+  signal?: AbortSignal,
+): Promise<FinalManeuverAssessmentResponse> {
+  return apiFetchJson<FinalManeuverAssessmentResponse>('/api/maneuvers/assess', {
+    method: 'POST',
+    body: request,
+    signal,
+    timeoutMs: 65000,
+  });
+}
+
+export function optimizeManeuver(
+  request: PublicManeuverOptimizeRequest,
+  signal?: AbortSignal,
+): Promise<PublicManeuverOptimizeResponse> {
+  return apiFetchJson<PublicManeuverOptimizeResponse>('/api/maneuvers/optimize', {
+    method: 'POST',
+    body: request,
+    signal,
+    timeoutMs: 45000,
+  });
+}
+
+export function simulateManeuver(
+  request: PublicManeuverSimulateRequest,
+  signal?: AbortSignal,
+): Promise<ManeuverSimulationResult> {
+  return apiFetchJson<ManeuverSimulationResult>('/api/maneuvers/simulate', {
+    method: 'POST',
+    body: request,
+    signal,
+    timeoutMs: 35000,
+  });
+}
+
+export function fetchManeuverResult(resultId: string, signal?: AbortSignal): Promise<PublicResultEnvelope> {
+  return apiFetchJson<PublicResultEnvelope>(`/api/maneuvers/results/${encodeURIComponent(resultId)}`, {
+    signal,
+    timeoutMs: 10000,
+  });
+}
+
+export function createAiSession(signal?: AbortSignal): Promise<SessionCreateResponse> {
+  return apiFetchJson<SessionCreateResponse>('/api/ai/sessions', {
+    method: 'POST',
+    signal,
+    timeoutMs: 10000,
+  });
+}
+
+export function getAiSession(sessionId: string, signal?: AbortSignal): Promise<SessionContextState> {
+  return apiFetchJson<SessionContextState>(`/api/ai/sessions/${encodeURIComponent(sessionId)}`, {
+    signal,
+    timeoutMs: 10000,
+  });
+}
+
+export function resetAiSession(
+  sessionId: string,
+  expectedContextVersion?: number | null,
+  signal?: AbortSignal,
+): Promise<SessionContextState> {
+  return apiFetchJson<SessionContextState>(`/api/ai/sessions/${encodeURIComponent(sessionId)}/reset`, {
+    method: 'POST',
+    body: expectedContextVersion ? { expected_context_version: expectedContextVersion } : {},
+    signal,
+    timeoutMs: 10000,
+  });
+}
+
+export function deleteAiSession(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<{ deleted: boolean; session_id: string }> {
+  return apiFetchJson<{ deleted: boolean; session_id: string }>(`/api/ai/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+    signal,
+    timeoutMs: 10000,
+  });
+}
+
+export function sendAiChat(
+  request: DecisionSupportRequest,
+  signal?: AbortSignal,
+): Promise<DecisionSupportResponse> {
+  return apiFetchJson<DecisionSupportResponse>('/api/ai/chat', {
+    method: 'POST',
+    body: request,
+    signal,
+    timeoutMs: 55000,
+  });
+}
+
+export function fetchKnowledgeStatus(signal?: AbortSignal): Promise<KnowledgeStatusResponse> {
+  return apiFetchJson<KnowledgeStatusResponse>('/api/knowledge/status', { signal, timeoutMs: 8000 });
+}
+
+export function retrieveKnowledgeEvidence(
+  params: {
+    query: string;
+    top_k?: number;
+    mode?: 'hybrid_reranked' | 'hybrid_rrf' | 'semantic_only' | 'lexical_only';
+  },
+  signal?: AbortSignal,
+): Promise<KnowledgeRetrievalResponse> {
+  return apiFetchJson<KnowledgeRetrievalResponse>('/api/knowledge/retrieve', {
+    method: 'POST',
+    body: {
+      query: params.query,
+      top_k: params.top_k ?? 5,
+      ...(params.mode ? { mode: params.mode } : {}),
+    },
+    signal,
+    timeoutMs: 25000,
+  });
 }

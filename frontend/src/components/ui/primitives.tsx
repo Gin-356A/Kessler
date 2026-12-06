@@ -3,19 +3,32 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-1.5 rounded border text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:pointer-events-none disabled:opacity-45 cursor-pointer',
+  'inline-flex items-center justify-center gap-2 rounded-xl border text-base font-medium focus-visible:outline-2 focus-visible:outline-[#0B1220] disabled:pointer-events-none disabled:opacity-40 cursor-pointer min-h-12 min-w-12 select-none whitespace-nowrap transition-all duration-150 active:scale-[0.985]',
   {
     variants: {
       variant: {
-        default: 'border-slate-700/80 bg-slate-900/90 text-slate-200 hover:border-cyan-500/50 hover:bg-slate-800',
-        primary: 'border-cyan-500/60 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-900/70',
-        ghost: 'border-transparent bg-transparent text-slate-300 hover:bg-slate-800/80 hover:text-slate-100',
-        warning: 'border-amber-500/50 bg-amber-950/40 text-amber-200 hover:bg-amber-950/60',
+        default:
+          'border-[#0B1220]/20 bg-[#FFFFFF] text-[#0B1220] hover:border-[#0B1220] hover:bg-[#F3F5F9]',
+        primary:
+          'border-[#0B7A5C] bg-[#0B7A5C] text-[#FFFFFF] font-semibold hover:border-[#09644B] hover:bg-[#09644B] shadow-sm',
+        ink:
+          'border-[#0B1220] bg-[#0B1220] text-[#FFFFFF] font-semibold hover:bg-[#1E293B]',
+        white:
+          'border-[#0B1220]/25 bg-[#FFFFFF] text-[#0B1220] font-semibold hover:border-[#0B1220] hover:bg-[#F3F5F9]',
+        glass:
+          'border-[#0B1220]/16 bg-[#F3F5F9]/85 text-[#0B1220] hover:border-[#0B1220]/45 hover:bg-[#FFFFFF]',
+        ghost:
+          'border-transparent bg-transparent text-[#3B4558] hover:bg-[#0B1220]/[0.06] hover:text-[#0B1220]',
+        warning:
+          'border-[#946200]/35 bg-[#FEF7E6] text-[#7A5000] hover:bg-[#FDECC4]',
+        danger:
+          'border-[#C81E4B]/35 bg-[#FFF1F4] text-[#A8163D] hover:bg-[#FFE0E8]',
       },
       size: {
-        sm: 'h-7 px-2.5 text-[11px]',
-        md: 'h-8 px-3 text-xs',
-        icon: 'h-7 w-7 p-0',
+        sm: 'min-h-12 px-4 text-base',
+        md: 'min-h-12 px-5 text-base',
+        lg: 'min-h-14 px-6 text-base',
+        icon: 'h-12 w-12 p-0 text-base',
       },
     },
     defaultVariants: {
@@ -29,21 +42,28 @@ export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {}
 
-export function Button({ className, variant, size, ...props }: ButtonProps) {
-  return <button className={cn(buttonVariants({ variant, size }), className)} {...props} />;
+export function Button({ className, variant, size, type = 'button', ...props }: ButtonProps) {
+  return <button type={type} className={cn(buttonVariants({ variant, size }), className)} {...props} />;
 }
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium tracking-wide uppercase tabular-nums',
+  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium tabular-nums transition-colors',
   {
     variants: {
       tone: {
-        neutral: 'border-slate-700/80 bg-slate-900/90 text-slate-300',
-        cyan: 'border-cyan-500/40 bg-cyan-950/50 text-cyan-300',
-        blue: 'border-blue-500/40 bg-blue-950/50 text-blue-300',
-        amber: 'border-amber-500/50 bg-amber-950/40 text-amber-300',
-        red: 'border-red-500/50 bg-red-950/40 text-red-300',
-        emerald: 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300',
+        neutral: 'border-[#0B1220]/16 bg-[#F3F5F9] text-[#0B1220]',
+        mint: 'border-[#0B7A5C]/30 bg-[#ECFDF5] text-[#0B7A5C]',
+        periwinkle: 'border-[#2F4BC0]/30 bg-[#EEF2FF] text-[#2F4BC0]',
+        amber: 'border-[#946200]/30 bg-[#FEF7E6] text-[#946200]',
+        coral: 'border-[#C2410C]/30 bg-[#FFF4ED] text-[#C2410C]',
+        rose: 'border-[#C81E4B]/30 bg-[#FFF1F4] text-[#C81E4B]',
+        cyan: 'border-[#0B7A5C]/30 bg-[#ECFDF5] text-[#0B7A5C]',
+        blue: 'border-[#2F4BC0]/30 bg-[#EEF2FF] text-[#2F4BC0]',
+        red: 'border-[#C81E4B]/30 bg-[#FFF1F4] text-[#C81E4B]',
+        emerald: 'border-[#0B7A5C]/30 bg-[#ECFDF5] text-[#0B7A5C]',
+        paperNeutral: 'border-black bg-white text-black',
+        paperAmber: 'border-black bg-white text-black font-semibold',
+        paperRed: 'border-black bg-white text-black font-semibold',
       },
     },
     defaultVariants: {
@@ -58,14 +78,69 @@ export function Badge({ className, tone, ...props }: BadgeProps) {
   return <span className={cn(badgeVariants({ tone }), className)} {...props} />;
 }
 
-export function Input({ className, ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
+export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
+  function Input({ className, ...props }, ref) {
+    return (
+      <input
+        ref={ref}
+        className={cn(
+          'min-h-12 h-12 w-full rounded-xl border border-[#0B1220]/22 bg-[#FFFFFF] px-3.5 text-base text-[#0B1220] placeholder:text-[#3B4558]/70 transition-colors hover:border-[#0B1220]/50 focus:border-[#0B1220] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#0B1220] disabled:bg-[#F3F5F9] disabled:text-[#3B4558]',
+          className,
+        )}
+        {...props}
+      />
+    );
+  },
+);
+
+export function Select({ className, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <input
+    <select
       className={cn(
-        'h-8 w-full rounded border border-slate-700/80 bg-slate-950/90 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/70 focus:outline-none',
+        'min-h-12 h-12 rounded-xl border border-[#0B1220]/22 bg-[#FFFFFF] px-3.5 text-base text-[#0B1220] transition-colors hover:border-[#0B1220]/50 focus:border-[#0B1220] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#0B1220] cursor-pointer disabled:bg-[#F3F5F9] disabled:text-[#3B4558]',
         className,
       )}
       {...props}
     />
+  );
+}
+
+export function MetricReadout({
+  label,
+  value,
+  sublabel,
+  accent = 'default',
+}: {
+  label: string;
+  value: React.ReactNode;
+  sublabel?: string;
+  accent?: 'default' | 'mint' | 'amber' | 'periwinkle' | 'coral' | 'rose' | 'electric' | 'crimson' | 'emerald' | 'cyan';
+}) {
+  const valueColor =
+    accent === 'mint' || accent === 'electric' || accent === 'emerald' || accent === 'cyan'
+      ? 'text-[#0B7A5C]'
+      : accent === 'amber'
+        ? 'text-[#946200]'
+        : accent === 'coral'
+          ? 'text-[#C2410C]'
+          : accent === 'rose' || accent === 'crimson'
+            ? 'text-[#C81E4B]'
+            : accent === 'periwinkle'
+              ? 'text-[#2F4BC0]'
+              : 'text-[#0B1220]';
+
+  return (
+    <div className="min-w-0 space-y-1">
+      <div className="text-sm font-medium text-[#3B4558]">{label}</div>
+      <div
+        className={cn(
+          'font-display text-2xl sm:text-[1.75rem] font-semibold tracking-tight tabular-nums leading-none',
+          valueColor,
+        )}
+      >
+        {value}
+      </div>
+      {sublabel ? <div className="text-sm tabular-nums text-[#3B4558]">{sublabel}</div> : null}
+    </div>
   );
 }

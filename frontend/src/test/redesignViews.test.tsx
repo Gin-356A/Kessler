@@ -1,0 +1,1209 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Footer } from '@/components/layout/Footer';
+import { TopNavBar } from '@/components/layout/TopNavBar';
+import { CommandPalette } from '@/components/layout/CommandPalette';
+import { AnalyticsView } from '@/components/dashboard/AnalyticsView';
+import { ConjunctionsView } from '@/components/dashboard/ConjunctionsView';
+import { FlightDirectorView } from '@/components/dashboard/FlightDirectorView';
+import { ManeuversView } from '@/components/dashboard/ManeuversView';
+import { OverviewShowcase } from '@/components/dashboard/OverviewShowcase';
+import { ReportsView } from '@/components/dashboard/ReportsView';
+import { LandingView } from '@/components/landing/LandingView';
+import { MissionControlProvider, useMissionControl } from '@/state/missionControlContext';
+import type {
+  CollisionScreenResponse,
+  DecisionSupportResponse,
+  FinalManeuverAssessmentResponse,
+  KnowledgeRetrievalResponse,
+  ManeuverSimulationResult,
+  OrbitalPosition,
+  SatelliteRecord,
+  SatelliteSummaryResponse,
+} from '@/types/api';
+
+const SAMPLE_SUMMARY: SatelliteSummaryResponse = {
+  total_tracked: 600,
+  iss_count: 1,
+  starlink_count: 350,
+  debris_count: 249,
+  last_retrieved_at: '2026-12-03T12:00:00Z',
+  data_source_status: 'live',
+  offline_mode: false,
+  warnings: [],
+};
+
+const SAMPLE_RECORD: SatelliteRecord = {
+  object_name: 'ISS (ZARYA)',
+  norad_cat_id: 25544,
+  object_id: '1998-067A',
+  category: 'iss',
+  epoch: '2026-12-03T10:00:00Z',
+  inclination: 51.64,
+  eccentricity: 0.0005,
+  ra_of_asc_node: 120.1,
+  arg_of_pericenter: 45.2,
+  mean_anomaly: 180.0,
+  mean_motion: 15.5,
+  bstar: 0.0001,
+  retrieved_at: '2026-12-03T12:00:00Z',
+  source_provider: 'celestrak',
+  source_category: 'stations',
+  freshness: 'fresh',
+  skyfield_valid: true,
+  raw_omm: {},
+};
+
+const SAMPLE_POS: OrbitalPosition = {
+  object_name: 'ISS (ZARYA)',
+  norad_cat_id: 25544,
+  category: 'iss',
+  source_category: 'stations',
+  calculation_timestamp_utc: '2026-12-03T12:00:00Z',
+  orbital_epoch: '2026-12-03T10:00:00Z',
+  retrieved_at: '2026-12-03T12:00:00Z',
+  orbital_element_age_seconds: 7200,
+  freshness: 'fresh',
+  position: { x_km: 6780, y_km: 0, z_km: 0 },
+  velocity: { vx_km_s: 0, vy_km_s: 7.66, vz_km_s: 0, speed_km_s: 7.66 },
+  geographic: { latitude_deg: 21.5, longitude_deg: -40.2, altitude_km: 418.4 },
+};
+
+const SAMPLE_SCREENING: CollisionScreenResponse = {
+  summary: {
+    screening_id: 'scr-1',
+    dataset_id: 'ds-12345678',
+    screening_mode: 'satellites_vs_debris',
+    start_time_utc: '2026-12-03T12:00:00Z',
+    end_time_utc: '2026-12-04T12:00:00Z',
+    generated_at_utc: '2026-12-03T12:00:01Z',
+    evaluation_reference_time_utc: '2026-12-03T12:00:00Z',
+    horizon_hours: 24,
+    coarse_step_seconds: 60,
+    threshold_km: 25,
+    target_norad_id: null,
+    category_filter: null,
+    result_limit: 100,
+    available_objects: 600,
+    selected_objects: 600,
+    filtered_out_objects: 0,
+    eligible_pairs: 120,
+    fully_screened_pairs: 120,
+    partially_screened_pairs: 0,
+    unprocessed_pairs: 0,
+    skipped_pairs: 0,
+    failed_objects: 0,
+    failed_propagation_samples: 0,
+    candidate_intervals: 3,
+    subdivided_intervals: 3,
+    unresolved_intervals: 0,
+    unexamined_intervals: 0,
+    refinement_failures: 0,
+    total_events_detected: 1,
+    retained_events: 1,
+    returned_events: 1,
+    is_truncated: false,
+    is_count_incomplete: false,
+    served_from_cache: false,
+    computation_time_ms: 42.5,
+    coordinate_frame: 'GCRS',
+    propagation_model: 'SGP4',
+    data_source_status: 'live',
+    freshness: 'fresh',
+    offline_mode: false,
+    reference_time_mode: 'realtime',
+    completeness: 'complete',
+    warnings: [],
+  },
+  events: [
+    {
+      event_id: 'ev-abc12345',
+      dataset_id: 'ds-12345678',
+      tca_utc: '2026-12-03T18:30:00Z',
+      minimum_separation_km: 3.456,
+      relative_speed_km_s: 14.2,
+      relative_position_gcrs_km: { x_km: 1.2, y_km: -2.1, z_km: 2.5 },
+      relative_velocity_gcrs_km_s: { vx_km_s: 8.1, vy_km_s: -9.5, vz_km_s: 6.8, speed_km_s: 14.2 },
+      time_until_tca_seconds: 23400,
+      has_passed: false,
+      refinement_status: 'converged',
+      achieved_tolerance_seconds: 0.01,
+      is_boundary_constrained: false,
+      object_a: {
+        object_name: 'ISS (ZARYA)',
+        norad_cat_id: 25544,
+        category: 'iss',
+        orbital_epoch_utc: '2026-12-03T10:00:00Z',
+        retrieved_at_utc: '2026-12-03T12:00:00Z',
+        position_gcrs_km: { x_km: 6780, y_km: 0, z_km: 0 },
+        velocity_gcrs_km_s: { vx_km_s: 0, vy_km_s: 7.66, vz_km_s: 0, speed_km_s: 7.66 },
+        orbital_element_age_at_tca_seconds: 30600,
+        freshness: 'fresh',
+        data_source_status: 'live',
+      },
+      object_b: {
+        object_name: 'COSMOS 2251 DEB',
+        norad_cat_id: 34567,
+        category: 'debris',
+        orbital_epoch_utc: '2026-12-03T10:00:00Z',
+        retrieved_at_utc: '2026-12-03T12:00:00Z',
+        position_gcrs_km: { x_km: 6781.2, y_km: -2.1, z_km: 2.5 },
+        velocity_gcrs_km_s: { vx_km_s: -8.1, vy_km_s: -1.84, vz_km_s: -6.8, speed_km_s: 10.7 },
+        orbital_element_age_at_tca_seconds: 30600,
+        freshness: 'fresh',
+        data_source_status: 'live',
+      },
+      warnings: [],
+    },
+  ],
+};
+
+function renderWithProvider(ui: ReactNode) {
+  return render(<MissionControlProvider>{ui}</MissionControlProvider>);
+}
+
+describe('Kessler product-wide redesign verification', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('renders 6-page TopNavBar, readiness popover, and Footer destinations', () => {
+    renderWithProvider(
+      <>
+        <TopNavBar
+          health={{ application: 'Kessler', status: 'operational', version: '0.2.0' }}
+          readiness={{
+            status: 'ready',
+            version: '0.2.0',
+            total_tracked: 600,
+            data_source_status: 'live',
+            offline_mode: false,
+            session_store_initialized: true,
+          }}
+          healthError={false}
+          isFetchingHealth={false}
+          offlineMode={false}
+          dataSourceStatus="live"
+          freshness="fresh"
+          summary={SAMPLE_SUMMARY}
+          aiStatus={{
+            llm: { enabled: true, provider: 'ollama', model_id: 'qwen2.5:7b-instruct' },
+            active_sessions: 1,
+            estimated_session_memory_bytes: 512,
+            session_store_initialized: true,
+          }}
+          knowledgeStatus={{
+            state: 'ready',
+            corpus_version: 'v1',
+            processing_id: 'p1',
+            index_id: 'i1',
+            eligible_chunks_count: 142,
+            embedding_model_provisioned: false,
+            reranker_model_provisioned: false,
+            models_loaded: false,
+            warnings: [],
+          }}
+        />
+        <Footer
+          version="0.2.0"
+          totalTracked={600}
+          dataSourceStatus="live"
+          knowledgeStatus={{
+            state: 'ready',
+            corpus_version: 'v1',
+            processing_id: 'p1',
+            index_id: 'i1',
+            eligible_chunks_count: 142,
+            embedding_model_provisioned: false,
+            reranker_model_provisioned: false,
+            models_loaded: false,
+            warnings: [],
+          }}
+        />
+      </>,
+    );
+
+    expect(screen.getByText('Orbital surveillance')).toBeInTheDocument();
+    expect(screen.getAllByText('Orbital Picture').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Conjunctions').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Maneuvers').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Flight Director').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('button', { name: /More/i })).toBeInTheDocument();
+    expect(screen.getByText('Handbooks: 142 excerpts')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /More/i }));
+    const moreDialog = screen.getByRole('dialog', { name: 'More pages and system status' });
+    expect(moreDialog).toBeInTheDocument();
+    expect(screen.getAllByText('Analytics').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Reports').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('button', { name: /Replay intro/i })).toBeInTheDocument();
+    expect(screen.getByText('qwen2.5:7b-instruct')).toBeInTheDocument();
+  });
+
+  it('executes conjunction screening, populates encounter inspector, and respects Pc disclosure', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.startsWith('/api/collisions/screen')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(SAMPLE_SCREENING), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.startsWith('/api/orbits/')) {
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'Optional offline' }), { status: 404 }));
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            summary: { total_assessed: 1 },
+            assessments: [
+              {
+                event_id: 'ev-abc12345',
+                dataset_id: 'ds-12345678',
+                object_a_norad_id: 25544,
+                object_a_name: 'ISS (ZARYA)',
+                object_a_category: 'iss',
+                object_b_norad_id: 34567,
+                object_b_name: 'COSMOS 2251 DEB',
+                object_b_category: 'debris',
+                tca_utc: '2026-12-03T18:30:00Z',
+                assessment_reference_time_utc: '2026-12-03T12:00:00Z',
+                time_until_tca_seconds: 23400,
+                is_past_conjunction: false,
+                minimum_separation_km: 3.456,
+                relative_speed_km_s: 14.2,
+                risk_score: 78.4,
+                risk_classification: 'HIGH',
+                score_contributions: {
+                  separation_score: 85,
+                  urgency_score: 64,
+                  relative_velocity_score: 72,
+                  total_score: 78.4,
+                  separation_weight: 0.75,
+                  urgency_weight: 0.15,
+                  relative_velocity_weight: 0.1,
+                },
+                data_confidence: {
+                  confidence_level: 'HIGH',
+                  max_orbital_element_age_seconds: 30600,
+                  worst_freshness: 'fresh',
+                  screening_completeness: 'complete',
+                  refinement_status: 'converged',
+                  achieved_tolerance_seconds: 0.01,
+                  is_boundary_constrained: false,
+                  missing_fields: [],
+                  uncertainty_factors: [],
+                  confidence_note: 'Fresh OMM elements across both objects.',
+                },
+                primary_factors: ['Close miss distance'],
+                recommended_priority: 'IMMEDIATE_REVIEW',
+                recommended_action: {
+                  action_code: 'SCREEN_MANEUVER',
+                  urgency_tier: 'HIGH',
+                  requires_data_verification: true,
+                  requires_additional_validation: true,
+                  summary: 'Evaluate avoidance options using DOP853.',
+                },
+                warnings: [],
+                scientific_limitations: ['Covariance unavailable'],
+                algorithm_version: '4.1.0',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithProvider(<ConjunctionsView satellites={[SAMPLE_RECORD]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run screening' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('3.456 km')).toBeInTheDocument();
+    });
+    expect(screen.getByText('SCREEN_MANEUVER')).toBeInTheDocument();
+    expect(screen.getByText('Unavailable (GP omits covariance)')).toBeInTheDocument();
+  });
+
+  it('supports Flight Director operational readiness, Handbook RAG search, and grounded answers', async () => {
+    const ragResponse: KnowledgeRetrievalResponse = {
+      evidence_contract_version: '1.0.0',
+      original_query: 'covariance',
+      normalized_query: 'covariance',
+      query_intent: 'nasa_best_practice',
+      actual_retrieval_mode: 'lexical_only',
+      sufficiency_state: 'sufficient_evidence',
+      degraded: false,
+      warnings: [],
+      evidence_items: [
+        {
+          evidence_id: 'evi-1',
+          rank: 1,
+          chunk_id: 'chk-1',
+          final_score: 0.91,
+          citation: {
+            citation_id: 'cit-1',
+            chunk_id: 'chk-1',
+            doc_id: 'nasa_ca_handbook',
+            doc_title: 'NASA CARA Best Practices',
+            doc_version: 'rev2',
+            source_authority: 'PRIMARY',
+            document_type: 'handbook',
+            official_url: 'https://nasa.gov',
+            page_start: 42,
+            page_end: 42,
+            heading_path: ['Covariance'],
+            supporting_text: 'Realism of state covariance directly governs probability of collision reliability.',
+          },
+        },
+      ],
+      omitted_relevant_count: 0,
+      corpus_version: 'v1',
+      processing_id: 'p1',
+      index_id: 'i1',
+      ranking_config_id: 'r1',
+      embedding_model_id: 'none',
+      reranker_model_id: null,
+      timings_ms: { total_ms: 8 },
+      served_from_cache: false,
+    };
+
+    const aiChatResponse: DecisionSupportResponse = {
+      schema_version: '1.0',
+      request_id: 'req-1',
+      session_id: 'sess-1',
+      context_version: 2,
+      generated_at_utc: '2026-12-03T12:05:00Z',
+      resolved_intent: 'satellite_status',
+      outcome_status: 'succeeded',
+      direct_answer: 'ISS (ZARYA) orbits at 418.2 km altitude with fresh OMM elements.',
+      authoritative_facts: [
+        {
+          fact_id: 'F1',
+          category: 'orbit',
+          label: 'Altitude',
+          value: '418.2',
+          unit: 'km',
+          numeric_value: 418.2,
+          timestamp_utc: '2026-12-03T12:05:00Z',
+          norad_id: 25544,
+          source_service: 'orbit_service',
+        },
+      ],
+      ai_interpretation: null,
+      risk_summary: null,
+      modeled_constraint_outcome: null,
+      resolved_citations: [],
+      suggested_next_steps: ['Check conjunctions for ISS'],
+      missing_information: [],
+      uncertainty_and_limitations: [],
+      physics_completeness: 'complete',
+      evidence_sufficiency: 'sufficient',
+      validation_status: 'passed',
+      is_abstention: false,
+      warnings: [],
+      error: null,
+    };
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/knowledge/retrieve') {
+        return Promise.resolve(new Response(JSON.stringify(ragResponse), { status: 200 }));
+      }
+      if (url === '/api/ai/sessions') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              session_id: 'sess-1',
+              context_version: 1,
+              created_at_utc: '2026-12-03T12:00:00Z',
+              expires_at_utc: '2026-12-03T14:00:00Z',
+              security_note: 'local',
+            }),
+            { status: 201 },
+          ),
+        );
+      }
+      if (url === '/api/ai/chat') {
+        return Promise.resolve(new Response(JSON.stringify(aiChatResponse), { status: 200 }));
+      }
+      return Promise.reject(new Error(`Unexpected URL ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithProvider(
+      <FlightDirectorView
+        readiness={{
+          status: 'ready',
+          version: '0.2.0',
+          total_tracked: 600,
+          data_source_status: 'live',
+          offline_mode: false,
+          session_store_initialized: true,
+        }}
+        aiStatus={{
+          llm: { enabled: true, provider: 'ollama', model_id: 'llama3.2' },
+          active_sessions: 0,
+          estimated_session_memory_bytes: 0,
+          session_store_initialized: true,
+        }}
+        knowledgeStatus={{
+          state: 'ready',
+          corpus_version: 'v1',
+          processing_id: 'p1',
+          index_id: 'i1',
+          eligible_chunks_count: 142,
+          embedding_model_provisioned: false,
+          reranker_model_provisioned: false,
+          models_loaded: false,
+          warnings: [],
+        }}
+        selectedRecord={SAMPLE_RECORD}
+        selectedPosition={SAMPLE_POS}
+      />,
+    );
+
+    expect(screen.getByText('ready (600 tracked)')).toBeInTheDocument();
+    expect(screen.getByText('AI: llama3.2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Handbook search' }));
+    const kbInput = screen.getByLabelText('Search knowledge base');
+    fireEvent.change(kbInput, { target: { value: 'covariance' } });
+    fireEvent.submit(kbInput.closest('form')!);
+
+    await waitFor(() => {
+      expect(screen.getByText(/NASA CARA Best Practices/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Mission bindings' }));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Summarize the current orbital state and data freshness/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('ISS (ZARYA) orbits at 418.2 km altitude with fresh OMM elements.')).toBeInTheDocument();
+    });
+  });
+
+  it('renders ManeuversView outcome matrix, DOP853 single-burn simulation, and physics envelope', async () => {
+    const assessmentResp: FinalManeuverAssessmentResponse = {
+      result_id: 'res-9999',
+      assessment_id: 'ass-1',
+      conjunction_event_id: 'ev-abc12345',
+      dataset_id: 'ds-12345678',
+      evaluation_reference_time_utc: '2026-12-03T12:00:00Z',
+      original_catalog_encounter: SAMPLE_SCREENING.events[0]!,
+      original_risk_assessment: {} as never,
+      optimization_status: 'converged',
+      candidates_evaluated: 8,
+      candidates_suitable: 3,
+      selected_candidate: {
+        candidate_id: 'cand-1',
+        burn_time_utc: '2026-12-03T17:15:00Z',
+        delta_v: {
+          input_frame: 'rtn',
+          radial_m_s: 0.0,
+          along_track_m_s: 0.45,
+          cross_track_m_s: 0.0,
+          gcrs_x_m_s: 0.1,
+          gcrs_y_m_s: 0.4,
+          gcrs_z_m_s: 0.1,
+          gcrs_vx_km_s: 0,
+          gcrs_vy_km_s: 0,
+          gcrs_vz_km_s: 0,
+          magnitude_m_s: 0.45,
+          magnitude_km_s: 0.00045,
+        },
+        post_maneuver_closest_approach: {
+          tca_utc: '2026-12-03T18:30:02Z',
+          tca_elapsed_seconds: 23402,
+          minimum_separation_km: 19.2,
+          relative_speed_km_s: 14.2,
+          status: 'converged',
+          refinement_iterations: 12,
+          function_evaluations: 14,
+          warnings: [],
+        },
+        nominal_reference_separation_km: 3.456,
+        separation_improvement_km: 15.744,
+        separation_improvement_fraction: 4.5,
+        integration_status: 'succeeded',
+        continuous_domain_status: 'valid',
+        suitability_status: 'suitable',
+        candidate_status: 'selected',
+        is_pareto_optimal: true,
+        not_yet_secondary_screened: false,
+        function_evaluations: 14,
+        computation_time_seconds: 0.3,
+        warnings: [],
+      },
+      selected_burn_time_utc: '2026-12-03T17:15:00Z',
+      selected_delta_v: {
+        input_frame: 'rtn',
+        radial_m_s: 0.0,
+        along_track_m_s: 0.45,
+        cross_track_m_s: 0.0,
+        gcrs_x_m_s: 0.1,
+        gcrs_y_m_s: 0.4,
+        gcrs_z_m_s: 0.1,
+        gcrs_vx_km_s: 0,
+        gcrs_vy_km_s: 0,
+        gcrs_vz_km_s: 0,
+        magnitude_m_s: 0.45,
+        magnitude_km_s: 0.00045,
+      },
+      original_tca_utc: '2026-12-03T18:30:00Z',
+      maneuvered_tca_utc: '2026-12-03T18:30:02Z',
+      representation_consistent_improvement_km: 15.744,
+      secondary_screening: {
+        screening_id: 'sec-1',
+        finalist_ref_id: 'fin-1',
+        candidate_id: 'cand-1',
+        target_norad_id: 25544,
+        burn_time_utc: '2026-12-03T17:15:00Z',
+        delta_v: {
+          input_frame: 'rtn',
+          radial_m_s: 0.0,
+          along_track_m_s: 0.45,
+          cross_track_m_s: 0.0,
+          gcrs_x_m_s: 0.1,
+          gcrs_y_m_s: 0.4,
+          gcrs_z_m_s: 0.1,
+          gcrs_vx_km_s: 0,
+          gcrs_vy_km_s: 0,
+          gcrs_vz_km_s: 0,
+          magnitude_m_s: 0.45,
+          magnitude_km_s: 0.00045,
+        },
+        final_status: 'clear',
+        capability_status: 'unverified_hypothetical',
+        original_encounter_comparison: null,
+        secondary_encounters: [],
+        total_secondary_encounters_detected: 0,
+        newly_introduced_count: 0,
+        worsened_existing_count: 0,
+        improved_existing_count: 0,
+        conflict_count: 0,
+        max_secondary_risk_score: null,
+        max_secondary_risk_level: null,
+        coverage: {
+          objects_considered: 600,
+          eligible_objects: 599,
+          excluded_objects: 1,
+          fully_assessed_objects: 599,
+          partially_assessed_objects: 0,
+          unexamined_objects: 0,
+          broad_phase_time_seconds: 0.1,
+          narrow_phase_time_seconds: 0.2,
+          reconstruction_time_seconds: 0.1,
+        },
+        completeness: 'complete',
+        reason_codes: [],
+        expires_at_utc: '2026-12-04T12:00:00Z',
+        warnings: [],
+        scientific_limitations: [],
+      },
+      newly_introduced_encounters: [],
+      worsened_existing_encounters: [],
+      evaluated_finalist_outcomes: [],
+      assessment_completeness: 'complete',
+      catalog_coverage: null,
+      screening_completeness: 'complete',
+      candidate_suitability: 'suitable',
+      final_status: 'screened_candidate_meets_modeled_constraints',
+      capability_status: 'unverified_hypothetical',
+      model_disagreement: {
+        status: 'acceptable',
+        note: 'DOP853 matches analytical propagation within 0.2 km.',
+        warnings: [],
+      },
+      data_freshness: 'fresh',
+      data_source_status: 'live',
+      execution_time_seconds: 1.4,
+      reason_codes: ['TARGET_SEPARATION_ACHIEVED'],
+      expires_at_utc: '2026-12-04T12:00:00Z',
+      warnings: [],
+      scientific_limitations: [],
+    };
+
+    const simResp: ManeuverSimulationResult = {
+      simulation_id: 'sim-1',
+      context_id: 'ctx-1',
+      dataset_id: 'ds-12345678',
+      target_norad_id: 25544,
+      target_object_name: 'ISS (ZARYA)',
+      target_category: 'iss',
+      conjunction_event_id: 'ev-abc12345',
+      capability_status: 'unverified_hypothetical',
+      maneuver_time_utc: '2026-12-03T17:15:00Z',
+      evaluation_reference_time_utc: '2026-12-03T12:00:00Z',
+      simulation_start_utc: '2026-12-03T17:15:00Z',
+      simulation_end_utc: '2026-12-03T21:15:00Z',
+      actual_completed_duration_seconds: 14400,
+      validated_interval_end_seconds: 14400,
+      initial_pre_maneuver_state: {
+        timestamp_utc: '2026-12-03T17:15:00Z',
+        position_gcrs_km: { x_km: 6780, y_km: 0, z_km: 0 },
+        velocity_gcrs_km_s: { vx_km_s: 0, vy_km_s: 4.8, vz_km_s: 6.0, speed_km_s: 7.6837 },
+      },
+      initial_post_maneuver_state: {
+        timestamp_utc: '2026-12-03T17:15:00Z',
+        position_gcrs_km: { x_km: 6780, y_km: 0, z_km: 0 },
+        velocity_gcrs_km_s: { vx_km_s: 0, vy_km_s: 4.80045, vz_km_s: 6.0, speed_km_s: 7.684 },
+      },
+      delta_v: assessmentResp.selected_delta_v!,
+      baseline_numerical_trajectory: {
+        timestamps_utc: ['2026-12-03T17:15:00Z'],
+        positions_gcrs_km: [{ x_km: 6780, y_km: 0, z_km: 0 }],
+        velocities_gcrs_km_s: [{ vx_km_s: 0, vy_km_s: 4.8, vz_km_s: 6.0, speed_km_s: 7.6837 }],
+      },
+      maneuvered_numerical_trajectory: {
+        timestamps_utc: ['2026-12-03T17:15:00Z'],
+        positions_gcrs_km: [{ x_km: 6780, y_km: 0, z_km: 0 }],
+        velocities_gcrs_km_s: [{ vx_km_s: 0, vy_km_s: 4.80045, vz_km_s: 6.0, speed_km_s: 7.684 }],
+      },
+      sgp4_reference_trajectory: null,
+      maneuver_induced_deviations: {
+        max_position_diff_km: 12.4,
+        final_position_diff_km: 12.4,
+        tca_position_diff_km: 12.1,
+        max_velocity_diff_km_s: 0.002,
+        final_velocity_diff_km_s: 0.002,
+        tca_velocity_diff_km_s: 0.001,
+      },
+      model_disagreement: {
+        status: 'acceptable',
+        note: 'Nominal fit',
+        warnings: [],
+      },
+      numerical_diagnostics: {
+        finite_state_valid: true,
+        continuous_domain_status: 'valid',
+        diagnostics_passed: true,
+        convergence_verified: true,
+        baseline_max_rel_energy_drift: 1e-11,
+        baseline_max_rel_angmom_drift: 1e-12,
+        maneuvered_max_rel_energy_drift: 1e-11,
+        maneuvered_max_rel_angmom_drift: 1e-12,
+        zero_dv_equivalence_verified: true,
+        derivative_consistency_error_km_s: 1e-10,
+        small_maneuver_near_resolution: false,
+        warnings: [],
+      },
+      integration_status: 'completed',
+      suitability_status: 'valid',
+      orbital_epoch_utc: '2026-12-03T10:00:00Z',
+      retrieved_at_utc: '2026-12-03T12:00:00Z',
+      data_source_status: 'live',
+      freshness: 'fresh',
+      warnings: [],
+      scientific_limitations: [],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/maneuvers/assess') {
+          return Promise.resolve(new Response(JSON.stringify(assessmentResp), { status: 200 }));
+        }
+        if (url === '/api/maneuvers/simulate') {
+          return Promise.resolve(new Response(JSON.stringify(simResp), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'Optional offline' }), { status: 404 }));
+      }),
+    );
+
+    function Harness() {
+      const ctx = useMissionControl();
+      return (
+        <>
+          <button type="button" onClick={() => ctx.setLatestScreening(SAMPLE_SCREENING)}>
+            Seed Screening
+          </button>
+          <ManeuversView />
+        </>
+      );
+    }
+
+    renderWithProvider(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Seed Screening' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Run assessment' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run assessment' }));
+    await waitFor(() => {
+      expect(screen.getByText('+15.744 km')).toBeInTheDocument();
+    });
+    expect(screen.getByText('TARGET_SEPARATION_ACHIEVED')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText('12.40 km')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Physics envelope/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Maneuver Verification Envelope/i)).toBeInTheDocument();
+    });
+  });
+
+  it('renders Earth Globe cockpit and dedicated Analytics orbital regime workspace', async () => {
+    const posMap = new Map<number, OrbitalPosition>([[25544, SAMPLE_POS]]);
+
+    function OverviewHarness() {
+      const ctx = useMissionControl();
+      return (
+        <>
+          <button type="button" onClick={() => ctx.selectSatellite(25544)}>
+            Select ISS
+          </button>
+          <OverviewShowcase
+            summary={SAMPLE_SUMMARY}
+            satellites={[SAMPLE_RECORD]}
+            positions={[SAMPLE_POS]}
+            positionsByNorad={posMap}
+            selectedLimitCount={100}
+            totalAvailableForPropagation={600}
+            successfulPropagationCount={1}
+            failedPropagationCount={0}
+            warnings={[]}
+            satellitesLoading={false}
+            satellitesError={false}
+            selectedRecord={SAMPLE_RECORD}
+            selectedBatchPos={SAMPLE_POS}
+            singlePosition={undefined}
+            singlePositionError={null}
+            trajectory={undefined}
+            secondaryTrajectory={undefined}
+            trajectoryLoading={false}
+            trajectoryError={null}
+            offlineMode={false}
+            searchInputRef={{ current: null }}
+          />
+        </>
+      );
+    }
+
+    renderWithProvider(<OverviewHarness />);
+
+    // Both left Catalog and right Inspector start closed until user acts
+    expect(screen.getByRole('button', { name: /Objects/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /View/i })).toBeInTheDocument();
+    expect(screen.queryByText('418.4 km')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select ISS' }));
+    expect(screen.getAllByText('418.4 km').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Latitude')).toBeInTheDocument();
+    expect(screen.getByText('Longitude')).toBeInTheDocument();
+    cleanup();
+
+    renderWithProvider(
+      <AnalyticsView
+        summary={SAMPLE_SUMMARY}
+        satellites={[SAMPLE_RECORD]}
+        positions={[SAMPLE_POS]}
+        positionsByNorad={posMap}
+      />,
+    );
+
+    expect(screen.getByText('LEO altitude shells (km)')).toBeInTheDocument();
+    expect(screen.getByText('OMM element age & catalog freshness (hours)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export CSV' })).toBeInTheDocument();
+  });
+
+  it('renders ReportsView empty prompt and printable engineering dossier when seeded', () => {
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+
+    const dossierAssessment: FinalManeuverAssessmentResponse = {
+      result_id: 'res-dos-1',
+      assessment_id: 'ass-dos-1',
+      conjunction_event_id: 'ev-abc12345',
+      dataset_id: 'ds-12345678',
+      evaluation_reference_time_utc: '2026-12-03T12:00:00Z',
+      original_catalog_encounter: SAMPLE_SCREENING.events[0]!,
+      original_risk_assessment: {} as never,
+      optimization_status: 'converged',
+      candidates_evaluated: 4,
+      candidates_suitable: 1,
+      selected_candidate: null,
+      selected_burn_time_utc: '2026-12-03T17:15:00Z',
+      selected_delta_v: {
+        input_frame: 'rtn',
+        radial_m_s: 0.0,
+        along_track_m_s: 0.45,
+        cross_track_m_s: 0.0,
+        gcrs_x_m_s: 0.1,
+        gcrs_y_m_s: 0.4,
+        gcrs_z_m_s: 0.1,
+        gcrs_vx_km_s: 0,
+        gcrs_vy_km_s: 0,
+        gcrs_vz_km_s: 0,
+        magnitude_m_s: 0.45,
+        magnitude_km_s: 0.00045,
+      },
+      original_tca_utc: '2026-12-03T18:30:00Z',
+      maneuvered_tca_utc: '2026-12-03T18:30:02Z',
+      representation_consistent_improvement_km: 12.2,
+      secondary_screening: {
+        screening_id: 'sec-dos-1',
+        finalist_ref_id: 'fin-dos-1',
+        candidate_id: 'cand-dos-1',
+        target_norad_id: 25544,
+        burn_time_utc: '2026-12-03T17:15:00Z',
+        delta_v: {
+          input_frame: 'rtn',
+          radial_m_s: 0.0,
+          along_track_m_s: 0.45,
+          cross_track_m_s: 0.0,
+          gcrs_x_m_s: 0.1,
+          gcrs_y_m_s: 0.4,
+          gcrs_z_m_s: 0.1,
+          gcrs_vx_km_s: 0,
+          gcrs_vy_km_s: 0,
+          gcrs_vz_km_s: 0,
+          magnitude_m_s: 0.45,
+          magnitude_km_s: 0.00045,
+        },
+        final_status: 'clear',
+        capability_status: 'unverified_hypothetical',
+        original_encounter_comparison: null,
+        secondary_encounters: [],
+        total_secondary_encounters_detected: 0,
+        newly_introduced_count: 0,
+        worsened_existing_count: 0,
+        improved_existing_count: 0,
+        conflict_count: 0,
+        max_secondary_risk_score: null,
+        max_secondary_risk_level: null,
+        coverage: {
+          objects_considered: 600,
+          eligible_objects: 599,
+          excluded_objects: 1,
+          fully_assessed_objects: 599,
+          partially_assessed_objects: 0,
+          unexamined_objects: 0,
+          broad_phase_time_seconds: 0.1,
+          narrow_phase_time_seconds: 0.2,
+          reconstruction_time_seconds: 0.1,
+        },
+        completeness: 'complete',
+        reason_codes: [],
+        expires_at_utc: '2026-12-04T12:00:00Z',
+        warnings: [],
+        scientific_limitations: [],
+      },
+      newly_introduced_encounters: [],
+      worsened_existing_encounters: [],
+      evaluated_finalist_outcomes: [],
+      assessment_completeness: 'complete',
+      catalog_coverage: null,
+      screening_completeness: 'complete',
+      candidate_suitability: 'suitable',
+      final_status: 'screened_candidate_meets_modeled_constraints',
+      capability_status: 'unverified_hypothetical',
+      model_disagreement: { status: 'acceptable', note: 'Nominal agreement', warnings: [] },
+      data_freshness: 'fresh',
+      data_source_status: 'live',
+      execution_time_seconds: 1.1,
+      reason_codes: ['TARGET_SEPARATION_ACHIEVED'],
+      expires_at_utc: '2026-12-04T12:00:00Z',
+      warnings: [],
+      scientific_limitations: [],
+    };
+
+    function ReportsHarness() {
+      const ctx = useMissionControl();
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              ctx.setLatestScreening(SAMPLE_SCREENING);
+              ctx.setLatestManeuverAssessment(dossierAssessment);
+            }}
+          >
+            Populate Dossier
+          </button>
+          <ReportsView summary={SAMPLE_SUMMARY} />
+        </>
+      );
+    }
+
+    renderWithProvider(<ReportsHarness />);
+    expect(screen.getByText('No verified screening or maneuver results yet')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Populate Dossier' }));
+    expect(screen.getByText('Verified Orbital Analysis Dossier')).toBeInTheDocument();
+    expect(screen.getByText('unverified_hypothetical (approved: false)')).toBeInTheDocument();
+    expect(screen.getByText(/Probability of Collision \(Pc\) is unavailable/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Print dossier/i }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    printSpy.mockRestore();
+  });
+
+  it('supports CommandPalette keyboard toggle (Ctrl+K), NORAD search, and navigation', () => {
+    function PaletteHarness() {
+      const ctx = useMissionControl();
+      return (
+        <>
+          <span data-testid="active-tab">{ctx.activeTab}</span>
+          <span data-testid="selected-norad">{String(ctx.selectedNoradId)}</span>
+          <CommandPalette satellites={[SAMPLE_RECORD]} />
+        </>
+      );
+    }
+
+    renderWithProvider(<PaletteHarness />);
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+
+    const searchInput = screen.getByLabelText('Command palette search');
+    expect(searchInput).toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: '25544' } });
+    fireEvent.click(screen.getByRole('button', { name: /ISS \(ZARYA\)/i }));
+
+    expect(screen.getByTestId('selected-norad')).toHaveTextContent('25544');
+    expect(screen.getByTestId('active-tab')).toHaveTextContent('earth-orbit');
+  });
+
+  it('handles HTTP 410 expired maneuver lease verification and calm no_suitable_candidate state', async () => {
+    const expiredAssessment: FinalManeuverAssessmentResponse = {
+      result_id: 'res-expired-1',
+      assessment_id: 'ass-exp-1',
+      conjunction_event_id: 'ev-abc12345',
+      dataset_id: 'ds-12345678',
+      evaluation_reference_time_utc: '2026-12-03T12:00:00Z',
+      original_catalog_encounter: SAMPLE_SCREENING.events[0]!,
+      original_risk_assessment: {} as never,
+      optimization_status: 'no_suitable_candidate',
+      candidates_evaluated: 8,
+      candidates_suitable: 0,
+      selected_candidate: null,
+      selected_delta_v: null,
+      selected_burn_time_utc: null,
+      original_tca_utc: '2026-12-03T18:30:00Z',
+      maneuvered_tca_utc: null,
+      representation_consistent_improvement_km: null,
+      secondary_screening: null,
+      newly_introduced_encounters: [],
+      worsened_existing_encounters: [],
+      evaluated_finalist_outcomes: [],
+      assessment_completeness: 'complete',
+      catalog_coverage: null,
+      screening_completeness: 'complete',
+      candidate_suitability: 'none_suitable',
+      final_status: 'no_suitable_candidate',
+      capability_status: 'unverified_hypothetical',
+      model_disagreement: { status: 'acceptable', note: 'Nominal', warnings: [] },
+      data_freshness: 'fresh',
+      data_source_status: 'live',
+      execution_time_seconds: 0.9,
+      reason_codes: ['NO_SUITABLE_CANDIDATE'],
+      expires_at_utc: '2026-12-04T12:00:00Z',
+      warnings: [],
+      scientific_limitations: [],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/maneuvers/results/res-expired-1') {
+          return Promise.resolve(new Response(JSON.stringify({ detail: 'Result expired' }), { status: 410 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 }));
+      }),
+    );
+
+    function ExpiredHarness() {
+      const ctx = useMissionControl();
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              ctx.setLatestScreening(SAMPLE_SCREENING);
+              ctx.setLatestManeuverAssessment(expiredAssessment);
+            }}
+          >
+            Seed Expired Study
+          </button>
+          <ManeuversView />
+        </>
+      );
+    }
+
+    renderWithProvider(<ExpiredHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Seed Expired Study' }));
+
+    expect(screen.getByText('Valid scientific conclusion: no candidate satisfied constraints')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Verify lease/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/expired \(410\)\. Re-run assessment to refresh cache\./i)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Re-run assessment/i })).toBeInTheDocument();
+  });
+
+  it('reconciles HTTP 409 session version conflict cleanly in FlightDirectorView', async () => {
+    let chatCalls = 0;
+    const recoveredResponse: DecisionSupportResponse = {
+      schema_version: '1.0',
+      request_id: 'req-409-ok',
+      session_id: 'sess-409',
+      context_version: 3,
+      generated_at_utc: '2026-12-03T12:05:00Z',
+      resolved_intent: 'satellite_status',
+      outcome_status: 'succeeded',
+      direct_answer: 'Recovered session answer from server facts.',
+      authoritative_facts: [
+        {
+          fact_id: 'F1',
+          category: 'catalog',
+          label: 'Tracked objects',
+          value: '600',
+          unit: 'objects',
+          numeric_value: 600,
+          timestamp_utc: '2026-12-03T12:05:00Z',
+          norad_id: 25544,
+          source_service: 'catalog_service',
+        },
+      ],
+      ai_interpretation: null,
+      risk_summary: null,
+      modeled_constraint_outcome: null,
+      resolved_citations: [],
+      suggested_next_steps: [],
+      missing_information: [],
+      uncertainty_and_limitations: [],
+      physics_completeness: 'partial',
+      evidence_sufficiency: 'sufficient',
+      validation_status: 'passed',
+      is_abstention: false,
+      warnings: [],
+      error: null,
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/ai/sessions' && init?.method === 'POST') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                session_id: 'sess-409',
+                context_version: 1,
+                created_at_utc: '2026-12-03T12:00:00Z',
+                expires_at_utc: '2026-12-03T14:00:00Z',
+                security_note: 'local',
+              }),
+              { status: 201 },
+            ),
+          );
+        }
+        if (url === '/api/ai/sessions/sess-409') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                session_id: 'sess-409',
+                context_version: 2,
+                created_at_utc: '2026-12-03T12:00:00Z',
+                expires_at_utc: '2026-12-03T14:00:00Z',
+                security_note: 'local',
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url === '/api/ai/chat') {
+          chatCalls += 1;
+          if (chatCalls === 1) {
+            return Promise.resolve(new Response(JSON.stringify({ detail: 'Context version stale' }), { status: 409 }));
+          }
+          return Promise.resolve(new Response(JSON.stringify(recoveredResponse), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'Optional' }), { status: 404 }));
+      }),
+    );
+
+    renderWithProvider(
+      <FlightDirectorView
+        readiness={{
+          status: 'ready',
+          version: '0.2.0',
+          total_tracked: 600,
+          data_source_status: 'live',
+          offline_mode: false,
+          session_store_initialized: true,
+        }}
+        aiStatus={{
+          llm: { enabled: false, provider: 'ollama', model_id: 'disabled' },
+          active_sessions: 1,
+          estimated_session_memory_bytes: 256,
+          session_store_initialized: true,
+        }}
+        knowledgeStatus={{
+          state: 'ready',
+          corpus_version: 'v1',
+          processing_id: 'p1',
+          index_id: 'i1',
+          eligible_chunks_count: 142,
+          embedding_model_provisioned: false,
+          reranker_model_provisioned: false,
+          models_loaded: false,
+          warnings: [],
+        }}
+        selectedRecord={SAMPLE_RECORD}
+        selectedPosition={SAMPLE_POS}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /Summarize the current orbital state and data freshness/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Synced context version to v2 and resubmitted\./i)).toBeInTheDocument();
+    });
+    expect(screen.getByText('Recovered session answer from server facts.')).toBeInTheDocument();
+    expect(screen.getByText(/AI narration skipped or unavailable\./i)).toBeInTheDocument();
+  });
+
+  it('renders continuous LandingView collision storyboard, live tracked count, Skip to app, and enters Orbital Picture', () => {
+    function LandingHarness() {
+      const ctx = useMissionControl();
+      return (
+        <>
+          <span data-testid="landing-tab">{ctx.activeTab}</span>
+          <LandingView
+            summary={SAMPLE_SUMMARY}
+            satellites={[SAMPLE_RECORD]}
+            positions={[SAMPLE_POS]}
+            offlineMode={false}
+          />
+        </>
+      );
+    }
+
+    renderWithProvider(<LandingHarness />);
+    expect(screen.getByTestId('landing-tab')).toHaveTextContent('landing');
+    expect(screen.getByText('10 February 2009.')).toBeInTheDocument();
+    expect(screen.getByText('Every fragment became another object to avoid.')).toBeInTheDocument();
+    expect(screen.getByText(/Kessler syndrome/i)).toBeInTheDocument();
+    expect(screen.getByText(/Kessler tracks 600 of them\./i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Skip to app/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Enter orbital picture/i }));
+    expect(screen.getByTestId('landing-tab')).toHaveTextContent('earth-orbit');
+  });
+});
