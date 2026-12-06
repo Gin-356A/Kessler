@@ -767,16 +767,6 @@ def _fetch_and_parse_with_meta(
     return records, parse_warnings, len(records) == 0, None, False
 
 
-def _fetch_and_parse(
-    url: str,
-    category: SatelliteCategory,
-    source_category: str,
-) -> Tuple[List[SatelliteRecord], List[str]]:
-    """Fetch CSV from *url*, parse it, and return (records, warnings)."""
-    records, warnings, _, _, _ = _fetch_and_parse_with_meta(url, category, source_category)
-    return records, warnings
-
-
 def _fetch_iss_with_meta() -> Tuple[List[SatelliteRecord], List[str], Optional[int], bool]:
     url = _build_url({"CATNR": str(ISS_NORAD_ID), "FORMAT": "CSV"})
     records, warnings, _, retry_after, not_updated = _fetch_and_parse_with_meta(
