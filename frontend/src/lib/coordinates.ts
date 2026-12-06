@@ -43,7 +43,7 @@ export function isValidGeographicPosition(geo: GeographicPosition | null | undef
   );
 }
 
-export function toMetersFromKm(km: number): number {
+function toMetersFromKm(km: number): number {
   return km * 1000;
 }
 

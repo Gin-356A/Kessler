@@ -22,27 +22,6 @@ export const DAYLIGHT = {
   surfaceGlassPopover: 'rgba(243, 245, 249, 0.94)',
 } as const;
 
-/**
- * Aliased as AIRGLOW so shared consumers read a single Daylight token table with zero hard-coded hex values.
- */
-export const AIRGLOW = {
-  bg: DAYLIGHT.bg,
-  panel: DAYLIGHT.surface,
-  panelRgbaNav: DAYLIGHT.surfaceGlassNav,
-  panelRgbaSurface: DAYLIGHT.surfaceGlassPanel,
-  panelRgbaDense: DAYLIGHT.surfaceGlassDense,
-  panelRgbaPopover: DAYLIGHT.surfaceGlassPopover,
-  text: DAYLIGHT.text,
-  muted: DAYLIGHT.secondary,
-  mint: DAYLIGHT.primaryAction,
-  amber: DAYLIGHT.gold,
-  periwinkle: DAYLIGHT.cobalt,
-  coral: DAYLIGHT.debris,
-  rose: DAYLIGHT.critical,
-  hairline: DAYLIGHT.hairline,
-  hairlineSoft: DAYLIGHT.hairlineSoft,
-} as const;
-
 export const AIRGLOW_CATEGORY = {
   iss: {
     color: DAYLIGHT.gold,

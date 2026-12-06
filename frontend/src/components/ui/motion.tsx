@@ -1,33 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { HTMLAttributes } from 'react';
 
-export const MOTION_DURATION_FAST = 0.16;
-export const MOTION_DURATION_PANEL = 0.28;
 export const MOTION_EASE = [0.22, 1, 0.36, 1] as const;
-
-export function DropReveal({
-  children,
-  className,
-  ...props
-}: HTMLAttributes<HTMLDivElement> & { delay?: number; distance?: number }) {
-  return (
-    <div className={className} {...props}>
-      {children}
-    </div>
-  );
-}
-
-export function MaterializeBlock({
-  children,
-  className,
-  ...props
-}: HTMLAttributes<HTMLDivElement> & { delay?: number; onScroll?: boolean; yOffset?: number }) {
-  return (
-    <div className={className} {...props}>
-      {children}
-    </div>
-  );
-}
 
 /**
  * Monitors frame pacing during interaction and toggles data-low-fps="true"

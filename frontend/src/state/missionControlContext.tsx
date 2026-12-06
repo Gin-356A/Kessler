@@ -126,7 +126,6 @@ interface MissionControlContextValue {
   clockMode: SimulationClockMode;
   setClockMode: (mode: SimulationClockMode) => void;
   backendReferenceTimeMs: number | null;
-  backendReferenceMode: string | null;
   syncBackendReferenceTime: (iso: string | null, refMode: string | null, offlineMode: boolean) => void;
   simulationTimeMs: number;
   seekSimulationTime: (ms: number) => void;
@@ -199,7 +198,6 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
 
   const [clockMode, setClockModeState] = useState<SimulationClockMode>('realtime');
   const [backendReferenceTimeMs, setBackendReferenceTimeMs] = useState<number | null>(null);
-  const [backendReferenceMode, setBackendReferenceMode] = useState<string | null>(null);
   const [simulationTimeMs, setSimulationTimeMs] = useState<number>(() => Date.now());
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(60);
@@ -348,7 +346,6 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
           setSimulationTimeMs(parsed);
         }
       }
-      setBackendReferenceMode(refMode);
     },
     [clockMode],
   );
@@ -475,7 +472,6 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       clockMode,
       setClockMode,
       backendReferenceTimeMs,
-      backendReferenceMode,
       syncBackendReferenceTime,
       simulationTimeMs,
       seekSimulationTime,
@@ -542,7 +538,6 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       clockMode,
       setClockMode,
       backendReferenceTimeMs,
-      backendReferenceMode,
       syncBackendReferenceTime,
       simulationTimeMs,
       seekSimulationTime,

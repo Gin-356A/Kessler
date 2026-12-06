@@ -4,9 +4,6 @@
 @layer base {
   :root {
     color-scheme: light;
-    --target-size: 48px;
-    --control-h: 48px;
-    --nav-item-h: 56px;
 
     /* Kessler Daylight Theme Tokens — Single Source of Truth */
     --kessler-bg: #ffffff;
@@ -14,11 +11,6 @@
     --kessler-ink: #0b1220;
     --kessler-secondary: #3b4558;
     --kessler-primary-action: #0b7a5c;
-    --kessler-primary-action-hover: #09644b;
-    --kessler-gold: #946200;
-    --kessler-cobalt: #2f4bc0;
-    --kessler-debris: #c2410c;
-    --kessler-critical: #c81e4b;
 
     /* Three-tier Frosted White Glass Tokens (#F3F5F9 @ 60-80% + dense readable tier) */
     --glass-nav-bg: rgba(243, 245, 249, 0.78);
@@ -35,8 +27,6 @@
 
     /* Motion Tokens (Palantir-inspired deliberate pacing) */
     --duration-fast: 180ms;
-    --duration-panel: 300ms;
-    --duration-scene: 480ms;
     --ease-orbit: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
