@@ -308,7 +308,12 @@ export function FlightDirectorView({
               <Badge tone="neutral">
                 Handbooks: {knowledgeStatus?.eligible_chunks_count ?? '—'} excerpts
               </Badge>
-              <Button variant="default" disabled={sessionBusy || !flightDirectorContext.sessionId} onClick={handleResetSession}>
+              <Button
+                variant="default"
+                disabled={sessionBusy || !flightDirectorContext.sessionId}
+                title={!flightDirectorContext.sessionId ? 'Start a Flight Director query before resetting session context' : 'Reset conversation turns'}
+                onClick={handleResetSession}
+              >
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 <span>Reset</span>
               </Button>
@@ -391,12 +396,18 @@ export function FlightDirectorView({
                   <Button
                     variant={trackSelected ? 'activeGlass' : 'ghost'}
                     disabled={selectedNoradId === null}
+                    title={selectedNoradId === null ? 'Select a satellite in Orbital Picture or ask about a NORAD ID first' : 'Lock camera on selected satellite'}
                     onClick={() => setTrackSelected(!trackSelected)}
                     aria-pressed={trackSelected}
                   >
                     {trackSelected ? 'Locked' : 'Track'}
                   </Button>
-                  <Button variant="ghost" disabled={selectedNoradId === null} onClick={triggerFlyTo}>
+                  <Button
+                    variant="ghost"
+                    disabled={selectedNoradId === null}
+                    title={selectedNoradId === null ? 'Select a satellite first to fly camera' : 'Fly camera to selected satellite'}
+                    onClick={triggerFlyTo}
+                  >
                     <Navigation className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
                     <span>Fly</span>
                   </Button>
@@ -439,7 +450,7 @@ export function FlightDirectorView({
               ) : null}
             </div>
 
-            <div role="tablist" aria-label="Inspector mode" className="grid grid-cols-2 border-b border-[#0B1220]/12 px-4">
+            <div role="tablist" aria-label="Inspector mode" className="grid grid-cols-2 gap-1 rounded-2xl bg-[#FFFFFF]/80 border border-[#0B1220]/12 mx-4 my-2 p-1">
               {(
                 [
                   ['context', 'Mission bindings'],
@@ -455,8 +466,8 @@ export function FlightDirectorView({
                     aria-selected={selected}
                     onClick={() => setRailTab(tabKey)}
                     className={cn(
-                      'min-h-12 border-b-2 px-2 py-2.5 text-base font-medium cursor-pointer transition-colors',
-                      selected ? 'border-[#0B1220] text-[#0B1220] font-semibold' : 'border-transparent text-[#3B4558] hover:text-[#0B1220]',
+                      'glass-control-item min-h-12 h-12 rounded-[14px] px-2 text-sm sm:text-base font-medium cursor-pointer',
+                      selected ? 'glass-active-pill text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                     )}
                   >
                     {label}

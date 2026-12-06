@@ -319,6 +319,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
                       size="sm"
                       variant="default"
                       disabled={selectedNoradId === null}
+                      title={selectedNoradId === null ? 'Select an object in the catalog or on the globe first' : 'Focus camera on selected object'}
                       onClick={() => {
                         triggerFlyTo();
                         setRightPanelOpen(true);

@@ -352,7 +352,13 @@ export function AnalyticsView({
                   </Button>
                 ) : null}
 
-                <Button variant="primary" size="md" onClick={handleExportCsv} disabled={filteredTableRows.length === 0}>
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={handleExportCsv}
+                  disabled={filteredTableRows.length === 0}
+                  title={filteredTableRows.length === 0 ? 'Adjust filters to include at least one object before exporting CSV' : 'Download filtered catalog rows as CSV'}
+                >
                   <Download className="h-4 w-4" aria-hidden="true" />
                   <span>Export CSV</span>
                 </Button>

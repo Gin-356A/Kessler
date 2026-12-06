@@ -267,7 +267,7 @@ function DashboardShell() {
                   className={
                     isLanding
                       ? 'h-full w-full'
-                      : 'mx-3 mt-1 rounded-2xl overflow-hidden bg-[#000000] h-[40dvh] min-h-[300px] lg:m-0 lg:h-full'
+                      : 'mx-3 mt-1 rounded-2xl overflow-hidden bg-[#000000] flex-none h-[42dvh] min-h-[300px] lg:flex-1 lg:m-0 lg:h-full'
                   }
                 />
               </GlobeErrorBoundary>

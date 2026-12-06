@@ -35,6 +35,7 @@ import {
 } from 'cesium';
 import { AlertTriangle, X } from 'lucide-react';
 import { DAYLIGHT } from '@/lib/airglow';
+import { cn } from '@/lib/utils';
 
 const SPACE_CATEGORY = {
   iss: { color: DAYLIGHT.gold },
@@ -1601,9 +1602,11 @@ export function CesiumGlobe({
 
   return (
     <div
-      className={`relative flex-1 min-w-0 min-h-[300px] ${
-        starStage ? 'rounded-2xl overflow-hidden bg-[#000000] isolate' : 'bg-[#FFFFFF]'
-      } ${className}`}
+      className={cn(
+        'relative flex-1 min-w-0 min-h-[300px]',
+        starStage ? 'rounded-2xl overflow-hidden bg-[#000000] isolate' : 'bg-[#FFFFFF]',
+        className,
+      )}
     >
       <div ref={containerRef} className="h-full w-full" aria-label="Interactive 3D Earth visualization" />
 

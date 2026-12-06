@@ -371,23 +371,37 @@ export function ManeuversView() {
     setIsRescreeningSpacecraft(true);
     try {
       const startIso = backendReferenceTimeMs ? new Date(backendReferenceTimeMs).toISOString() : undefined;
-      const res = await fetchCollisionScreen({
+      const initialHorizon = Math.max(24, evalHorizonHours);
+      let res = await fetchCollisionScreen({
         mode: 'satellites_vs_debris',
         startTime: startIso,
-        horizonHours: Math.max(24, evalHorizonHours),
+        horizonHours: initialHorizon,
         thresholdKm: 50,
         coarseStepSeconds: 60,
         limit: 100,
       });
+      let nextEv = res.events.find(
+        (e) => e.object_a.category !== 'debris' || e.object_b.category !== 'debris',
+      );
+      if (!nextEv && initialHorizon < 72) {
+        res = await fetchCollisionScreen({
+          mode: 'satellites_vs_debris',
+          startTime: startIso,
+          horizonHours: 72,
+          thresholdKm: 50,
+          coarseStepSeconds: 60,
+          limit: 100,
+        });
+        nextEv = res.events.find(
+          (e) => e.object_a.category !== 'debris' || e.object_b.category !== 'debris',
+        );
+      }
       setLatestScreening(res);
       setDatasetIdentity(res.summary.dataset_id);
-      const nextEv =
-        res.events.find((e) => e.object_a.category !== 'debris' || e.object_b.category !== 'debris') ??
-        res.events[0];
       if (nextEv) {
         bindConjunctionEvent(nextEv);
       } else {
-        setErrorMsg('No active spacecraft vs debris close approaches found within 50 km. Open Conjunctions to widen threshold or horizon.');
+        setErrorMsg('No active spacecraft vs debris close approaches found within 50 km across 72 h. Open Conjunctions to widen threshold.');
       }
     } catch (err) {
       handleApiError(err, 'Failed screening active spacecraft conjunctions.');
@@ -555,6 +569,11 @@ export function ManeuversView() {
                 variant="primary"
                 size="md"
                 disabled={isAssessing || nonDebrisCandidates.length === 0}
+                title={
+                  nonDebrisCandidates.length === 0
+                    ? 'Bind a pair with at least one non-debris spacecraft to run burn assessment'
+                    : 'Run end-to-end maneuver optimization and secondary screening'
+                }
                 onClick={handleRunAssessment}
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
@@ -782,6 +801,11 @@ export function ManeuversView() {
                   size="sm"
                   className="w-full"
                   disabled={isOptimizing || nonDebrisCandidates.length === 0}
+                  title={
+                    nonDebrisCandidates.length === 0
+                      ? 'Bind a pair with at least one non-debris spacecraft to compute Pareto frontier'
+                      : 'Compute burn ΔV vs miss-distance trade space'
+                  }
                   onClick={handleRunOptimize}
                 >
                   <SlidersHorizontal className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
@@ -889,6 +913,11 @@ export function ManeuversView() {
                 size="md"
                 className="w-full"
                 disabled={isSimulating || !targetNoradId || nonDebrisCandidates.length === 0}
+                title={
+                  !targetNoradId || nonDebrisCandidates.length === 0
+                    ? 'Select a non-debris spacecraft target to simulate a burn trajectory'
+                    : 'Propagate perturbed DOP853 trajectory in 3D'
+                }
                 onClick={handleQuickSimulate}
               >
                 {isSimulating ? 'Integrating DOP853...' : 'Simulate trajectory in 3D'}

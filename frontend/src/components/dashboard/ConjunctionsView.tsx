@@ -210,12 +210,15 @@ export function ConjunctionsView({
       if (res.events.length > 0) {
         setIsAssessingRisk(true);
         try {
-          const ids = res.events.slice(0, 25).map((e) => e.event_id);
-          const riskRes = await assessConjunctionRisk({
-            conjunctionEventIds: ids,
-            referenceTimeUtc: res.summary.evaluation_reference_time_utc,
-          });
-          mergeRiskAssessments(riskRes.assessments);
+          const allIds = res.events.map((e) => e.event_id);
+          for (let i = 0; i < allIds.length; i += 100) {
+            const batchIds = allIds.slice(i, i + 100);
+            const riskRes = await assessConjunctionRisk({
+              conjunctionEventIds: batchIds,
+              referenceTimeUtc: res.summary.evaluation_reference_time_utc,
+            });
+            mergeRiskAssessments(riskRes.assessments);
+          }
         } catch {
           // Retain predicted close approaches cleanly if batch heuristic scoring fails
         } finally {

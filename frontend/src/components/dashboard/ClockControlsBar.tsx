@@ -46,20 +46,27 @@ export function ClockControlsBar({ offlineMode }: { offlineMode: boolean }) {
       <div
         role="group"
         aria-label="Simulation clock mode"
-        className="inline-flex flex-wrap rounded-2xl border border-[#0B1220]/14 bg-[#FFFFFF]/80 p-1 gap-1"
+        className="grid grid-cols-3 w-full sm:inline-flex sm:w-auto rounded-2xl border border-[#0B1220]/14 bg-[#FFFFFF]/80 p-1 gap-1"
       >
         {(['realtime', 'demonstration', 'playback'] as SimulationClockMode[]).map((m) => {
           const disabled = (m === 'realtime' && offlineMode) || (m === 'playback' && !canPlayback);
           const active = clockMode === m;
+          const disabledHint =
+            m === 'realtime' && offlineMode
+              ? 'Real-time UTC is unavailable in offline snapshot mode'
+              : m === 'playback' && !canPlayback
+                ? 'Select an object in Orbital Picture to load trajectory playback'
+                : undefined;
           return (
             <button
               key={m}
               type="button"
               disabled={disabled}
+              title={disabledHint}
               onClick={() => setClockMode(m)}
               aria-pressed={active}
               className={cn(
-                'glass-control-item relative min-h-12 h-12 rounded-[14px] px-3 sm:px-4 text-base cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap',
+                'glass-control-item relative min-h-12 h-12 rounded-[14px] px-2.5 sm:px-4 text-sm sm:text-base cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap flex items-center justify-center',
                 active ? 'text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
               )}
             >
