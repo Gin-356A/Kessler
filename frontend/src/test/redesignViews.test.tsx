@@ -5,6 +5,7 @@ import { Footer } from '@/components/layout/Footer';
 import { TopNavBar } from '@/components/layout/TopNavBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { AnalyticsView } from '@/components/dashboard/AnalyticsView';
+import { ClockControlsBar } from '@/components/dashboard/ClockControlsBar';
 import { ConjunctionsView } from '@/components/dashboard/ConjunctionsView';
 import { FlightDirectorView } from '@/components/dashboard/FlightDirectorView';
 import { ManeuversView } from '@/components/dashboard/ManeuversView';
@@ -1197,5 +1198,216 @@ describe('Kessler product-wide redesign verification', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Enter orbital picture/i }));
     expect(screen.getByTestId('landing-tab')).toHaveTextContent('earth-orbit');
+  });
+
+  it('batch-assesses all 105 screened conjunction events in chunks of 100 so risk tier totals match', async () => {
+    const baseEvent = SAMPLE_SCREENING.events[0]!;
+    const events105 = Array.from({ length: 105 }, (_, idx) => ({
+      ...baseEvent,
+      event_id: `ev-batch-${idx}`,
+      minimum_separation_km: 1.5 + idx * 0.1,
+    }));
+    const largeScreening: CollisionScreenResponse = {
+      ...SAMPLE_SCREENING,
+      summary: {
+        ...SAMPLE_SCREENING.summary,
+        total_events_detected: 105,
+        retained_events: 105,
+        returned_events: 105,
+      },
+      events: events105,
+    };
+
+    const assessBatchSizes: number[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/collisions/screen')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(largeScreening), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        if (url === '/api/risk/assess') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { conjunction_event_ids?: string[] };
+          const ids = body.conjunction_event_ids ?? [];
+          assessBatchSizes.push(ids.length);
+          const assessments = ids.map((id, i) => ({
+            event_id: id,
+            dataset_id: 'ds-12345678',
+            object_a_norad_id: 25544,
+            object_a_name: 'ISS (ZARYA)',
+            object_a_category: 'iss',
+            object_b_norad_id: 34567,
+            object_b_name: 'COSMOS 2251 DEB',
+            object_b_category: 'debris',
+            tca_utc: '2026-12-03T18:30:00Z',
+            assessment_reference_time_utc: '2026-12-03T12:00:00Z',
+            time_until_tca_seconds: 23400,
+            is_past_conjunction: false,
+            minimum_separation_km: 3.456,
+            relative_speed_km_s: 14.2,
+            risk_score: i % 3 === 0 ? 78 : i % 3 === 1 ? 52 : 18,
+            risk_classification: i % 3 === 0 ? 'HIGH' : i % 3 === 1 ? 'MODERATE' : 'LOW',
+            score_contributions: {
+              separation_score: 70,
+              urgency_score: 60,
+              relative_velocity_score: 50,
+              total_score: 64,
+              separation_weight: 0.75,
+              urgency_weight: 0.15,
+              relative_velocity_weight: 0.1,
+            },
+            data_confidence: {
+              confidence_level: 'HIGH',
+              max_orbital_element_age_seconds: 30600,
+              worst_freshness: 'fresh',
+              screening_completeness: 'complete',
+              refinement_status: 'converged',
+              achieved_tolerance_seconds: 0.01,
+              is_boundary_constrained: false,
+              missing_fields: [],
+              uncertainty_factors: [],
+              confidence_note: 'Fresh OMM elements across both objects.',
+            },
+            primary_factors: ['Close miss distance'],
+            recommended_priority: 'ROUTINE_WATCH',
+            recommended_action: {
+              action_code: 'MONITOR',
+              urgency_tier: 'LOW',
+              requires_data_verification: false,
+              requires_additional_validation: false,
+              summary: 'Continue orbital tracking.',
+            },
+            warnings: [],
+            scientific_limitations: ['Covariance unavailable'],
+            algorithm_version: '4.1.0',
+          }));
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ summary: { total_assessed: assessments.length }, assessments }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'Optional offline' }), { status: 404 }));
+      }),
+    );
+
+    renderWithProvider(<ConjunctionsView satellites={[SAMPLE_RECORD]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Run screening' }));
+
+    await waitFor(() => {
+      expect(assessBatchSizes).toEqual([100, 5]);
+    });
+    expect(screen.getByRole('button', { name: 'All (105)' })).toBeInTheDocument();
+    // 100 / 3 => 34 HIGH, 33 MOD, 33 LOW; + 5 => 2 HIGH, 2 MOD, 1 LOW => 36 HIGH, 35 MOD, 34 LOW = 105
+    await waitFor(() => {
+      expect(screen.getByText('36')).toBeInTheDocument();
+      expect(screen.getByText('35')).toBeInTheDocument();
+      expect(screen.getByText('34')).toBeInTheDocument();
+    });
+  });
+
+  it('widens ManeuversView quick-screen from 24h to 72h when 24h returns zero spacecraft pairs', async () => {
+    const horizonsRequested: number[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/collisions/screen')) {
+          const parsed = new URL(url, 'http://localhost');
+          const horizon = Number(parsed.searchParams.get('horizon_hours'));
+          horizonsRequested.push(horizon);
+          if (horizon === 24) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  ...SAMPLE_SCREENING,
+                  summary: { ...SAMPLE_SCREENING.summary, returned_events: 0, retained_events: 0, total_events_detected: 0 },
+                  events: [],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ...SAMPLE_SCREENING,
+                summary: { ...SAMPLE_SCREENING.summary, horizon_hours: 72 },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'Optional offline' }), { status: 404 }));
+      }),
+    );
+
+    renderWithProvider(<ManeuversView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Quick-screen spacecraft pairs (50 km)' }));
+
+    await waitFor(() => {
+      expect(horizonsRequested).toEqual([24, 72]);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Avoidance trajectory laboratory' })).toBeInTheDocument();
+    });
+  });
+
+  it('provides disabled control hints on ClockControlsBar and shared glass styling on FlightDirector rail tabs', () => {
+    renderWithProvider(
+      <>
+        <ClockControlsBar offlineMode={true} />
+        <FlightDirectorView
+          readiness={{
+            status: 'ready',
+            version: '0.1.0',
+            total_tracked: 600,
+            data_source_status: 'cached',
+            offline_mode: true,
+            session_store_initialized: true,
+          }}
+          aiStatus={{
+            llm: { enabled: false, provider: 'ollama', model_id: 'disabled' },
+            active_sessions: 0,
+            estimated_session_memory_bytes: 0,
+            session_store_initialized: true,
+          }}
+          knowledgeStatus={{
+            state: 'unindexed',
+            corpus_version: null,
+            processing_id: null,
+            index_id: null,
+            eligible_chunks_count: 0,
+            embedding_model_provisioned: false,
+            reranker_model_provisioned: false,
+            models_loaded: false,
+            warnings: [],
+          }}
+        />
+      </>,
+    );
+
+    const realtimeBtn = screen.getByRole('button', { name: 'Real-time' });
+    const playbackBtn = screen.getByRole('button', { name: 'Playback' });
+    expect(realtimeBtn).toBeDisabled();
+    expect(playbackBtn).toBeDisabled();
+    expect(realtimeBtn).toHaveAttribute('title', 'Real-time UTC is unavailable in offline snapshot mode');
+    expect(playbackBtn).toHaveAttribute('title', 'Select an object in Orbital Picture to load trajectory playback');
+
+    const bindingsTab = screen.getByRole('tab', { name: 'Mission bindings' });
+    const handbookTab = screen.getByRole('tab', { name: 'Handbook search' });
+    expect(bindingsTab).toHaveClass('glass-active-pill');
+    expect(handbookTab).not.toHaveClass('glass-active-pill');
+
+    fireEvent.click(handbookTab);
+    expect(handbookTab).toHaveClass('glass-active-pill');
+    expect(screen.getByRole('button', { name: 'Reset' })).toHaveAttribute(
+      'title',
+      'Start a Flight Director query before resetting session context',
+    );
   });
 });
