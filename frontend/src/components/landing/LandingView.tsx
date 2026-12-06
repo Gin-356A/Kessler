@@ -492,7 +492,13 @@ export function LandingView({
               )}
             >
               <span className="inline-flex items-center rounded-full border border-[#2F4BC0]/30 bg-[#EEF2FF] px-3.5 py-1 text-sm font-medium text-[#2F4BC0]">
-                {offlineMode ? 'Offline public snapshot' : 'Live CelesTrak catalog'}
+                {offlineMode
+                  ? 'Offline public snapshot'
+                  : summary?.data_source_status === 'live'
+                    ? 'Live CelesTrak catalog'
+                    : summary?.data_source_status === 'persisted' || summary?.data_source_status === 'stale'
+                      ? 'Cached CelesTrak catalog'
+                      : 'CelesTrak public catalog'}
               </span>
               <h2 className="font-display text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.06] text-[#0B1220] tabular-nums">
                 {hasCatalogData

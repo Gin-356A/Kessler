@@ -207,38 +207,30 @@ describe('Kessler product-wide redesign verification', () => {
             warnings: [],
           }}
         />
-        <Footer
-          version="0.2.0"
-          totalTracked={600}
-          dataSourceStatus="live"
-          knowledgeStatus={{
-            state: 'ready',
-            corpus_version: 'v1',
-            processing_id: 'p1',
-            index_id: 'i1',
-            eligible_chunks_count: 142,
-            embedding_model_provisioned: false,
-            reranker_model_provisioned: false,
-            models_loaded: false,
-            warnings: [],
-          }}
-        />
+        <Footer version="0.2.0" />
       </>,
     );
 
     expect(screen.getByText('Orbital surveillance')).toBeInTheDocument();
-    expect(screen.getAllByText('Orbital Picture').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('Conjunctions').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('Maneuvers').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('Flight Director').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Orbital Picture')).toBeInTheDocument();
+    expect(screen.getByText('Conjunctions')).toBeInTheDocument();
+    expect(screen.getByText('Maneuvers')).toBeInTheDocument();
+    expect(screen.getByText('Flight Director')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /More/i })).toBeInTheDocument();
-    expect(screen.getByText('Handbooks: 142 excerpts')).toBeInTheDocument();
+    expect(screen.getByText('Kessler 0.2.0')).toBeInTheDocument();
+    expect(
+      screen.getByText('Data: CelesTrak. Orbits: SGP4. For analysis only, not approved for spacecraft commands.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Footer' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Handbooks: 142 excerpts')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /More/i }));
     const moreDialog = screen.getByRole('dialog', { name: 'More pages and system status' });
     expect(moreDialog).toBeInTheDocument();
-    expect(screen.getAllByText('Analytics').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText('Reports').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Analytics')).toBeInTheDocument();
+    expect(screen.getByText('Reports')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Sources' })).toHaveAttribute('href', 'https://celestrak.org/');
+    expect(screen.getByRole('link', { name: 'API docs' })).toHaveAttribute('href', expect.stringMatching(/\/docs$/));
     expect(screen.getByRole('button', { name: /Replay intro/i })).toBeInTheDocument();
     expect(screen.getByText('qwen2.5:7b-instruct')).toBeInTheDocument();
   });

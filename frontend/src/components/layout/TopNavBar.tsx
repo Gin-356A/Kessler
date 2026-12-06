@@ -6,6 +6,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  ExternalLink,
   FileText,
   Globe2,
   HelpCircle,
@@ -22,6 +23,7 @@ import { MOTION_EASE } from '@/components/ui/motion';
 import { Badge, Button } from '@/components/ui/primitives';
 import { DAYLIGHT } from '@/lib/airglow';
 import { formatUtcTimestamp } from '@/lib/coordinates';
+import { frontendEnv } from '@/lib/env';
 import { cn } from '@/lib/utils';
 import { type DashboardTab, useMissionControl } from '@/state/missionControlContext';
 import type {
@@ -143,9 +145,9 @@ export function TopNavBar({
   };
 
   const statusToneClass = isBackendConnected
-    ? offlineMode
-      ? 'bg-[#946200]'
-      : 'bg-[#0B7A5C]'
+    ? !offlineMode && dataSourceStatus === 'live'
+      ? 'bg-[#0B7A5C]'
+      : 'bg-[#946200]'
     : isFetchingHealth
       ? 'bg-[#946200]'
       : 'bg-[#C81E4B]';
@@ -153,10 +155,20 @@ export function TopNavBar({
   const statusLabel = isBackendConnected
     ? offlineMode
       ? 'Offline snapshot'
-      : 'Live feed'
+      : dataSourceStatus === 'live'
+        ? 'Live feed'
+        : dataSourceStatus === 'persisted'
+          ? 'Cached catalog'
+          : dataSourceStatus === 'stale'
+            ? 'Stale cache'
+            : dataSourceStatus === 'demonstration'
+              ? 'Demo snapshot'
+              : 'Connected (no feed)'
     : isFetchingHealth
       ? 'Syncing'
       : 'Offline';
+
+  const apiDocsHref = `${frontendEnv.apiBaseUrl || 'http://127.0.0.1:8000'}/docs`;
 
   return (
     <header className="no-print sticky top-0 z-40 px-3 sm:px-5 pt-2.5 pb-1 pointer-events-none">
@@ -394,6 +406,26 @@ export function TopNavBar({
                       <HelpCircle className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
                       <span>Keyboard shortcuts</span>
                     </button>
+                    <div className="border-t border-[#0B1220]/10 pt-1.5 mt-1 grid grid-cols-2 gap-1.5">
+                      <a
+                        href="https://celestrak.org/"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="min-h-12 inline-flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm font-medium text-[#0B1220] hover:bg-[#FFFFFF] transition-colors"
+                      >
+                        <span>Sources</span>
+                        <ExternalLink className="h-3.5 w-3.5 text-[#3B4558]" aria-hidden="true" />
+                      </a>
+                      <a
+                        href={apiDocsHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="min-h-12 inline-flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm font-medium text-[#0B1220] hover:bg-[#FFFFFF] transition-colors"
+                      >
+                        <span>API docs</span>
+                        <ExternalLink className="h-3.5 w-3.5 text-[#3B4558]" aria-hidden="true" />
+                      </a>
+                    </div>
                   </div>
                 </motion.div>
               ) : null}
@@ -500,6 +532,26 @@ export function TopNavBar({
               <Button size="sm" variant="default" className="flex-1" onClick={() => helpDialogRef.current?.showModal()}>
                 Keyboard shortcuts
               </Button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href="https://celestrak.org/"
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-12 inline-flex items-center justify-between gap-2 rounded-xl border border-[#0B1220]/16 bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#0B1220] hover:border-[#0B1220]"
+              >
+                <span>Sources</span>
+                <ExternalLink className="h-4 w-4 text-[#3B4558]" aria-hidden="true" />
+              </a>
+              <a
+                href={apiDocsHref}
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-12 inline-flex items-center justify-between gap-2 rounded-xl border border-[#0B1220]/16 bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#0B1220] hover:border-[#0B1220]"
+              >
+                <span>API docs</span>
+                <ExternalLink className="h-4 w-4 text-[#3B4558]" aria-hidden="true" />
+              </a>
             </div>
           </motion.nav>
         ) : null}

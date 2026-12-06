@@ -435,7 +435,7 @@ export function AnalyticsView({
                   Inclination (deg) vs. altitude (km) — select a point to observe in 3D
                 </h2>
                 <p className="text-base text-[#3B4558]">
-                  Maps orbital inclination against live SGP4 altitude across filtered cohort ({cohort.length} objects).
+                  Maps orbital inclination against propagated SGP4 altitude across filtered cohort ({cohort.length} objects).
                 </p>
               </div>
               <div className="h-60 w-full">

@@ -359,13 +359,8 @@ function DashboardShell() {
           ) : null}
         </main>
 
-        {!isLanding ? (
-          <Footer
-            version={healthQ.data?.version}
-            totalTracked={summaryQ.data?.total_tracked}
-            dataSourceStatus={dataSourceStatus}
-            knowledgeStatus={knowledgeStatusQ.data}
-          />
+        {!isLanding && activeTab !== 'earth-orbit' ? (
+          <Footer version={healthQ.data?.version ?? readinessQ.data?.version} />
         ) : null}
       </div>
     </div>
