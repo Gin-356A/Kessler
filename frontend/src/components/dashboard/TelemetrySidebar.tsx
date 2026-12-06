@@ -321,7 +321,7 @@ export function TelemetrySidebar({
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
-              variant={trackSelected ? 'ink' : 'default'}
+              variant={trackSelected ? 'activeGlass' : 'default'}
               onClick={() => setTrackSelected(!trackSelected)}
               aria-pressed={trackSelected}
               className="flex-1"

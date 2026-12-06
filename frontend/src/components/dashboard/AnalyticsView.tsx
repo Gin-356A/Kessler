@@ -293,7 +293,7 @@ export function AnalyticsView({
               </p>
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <div role="group" aria-label="Altitude regime filter" className="inline-flex flex-wrap gap-1 rounded-xl border border-[#0B1220]/16 bg-[#FFFFFF]/90 p-1">
+                <div role="group" aria-label="Altitude regime filter" className="inline-flex flex-wrap gap-1 rounded-2xl border border-[#0B1220]/16 bg-[#FFFFFF]/90 p-1">
                   {(
                     [
                       ['all', 'All LEO'],
@@ -312,8 +312,8 @@ export function AnalyticsView({
                         setSelectedShellBin(null);
                       }}
                       className={cn(
-                        'min-h-12 px-3.5 py-2 text-base rounded-lg cursor-pointer transition-colors',
-                        regimeFilter === key ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
+                        'glass-control-item min-h-12 px-3.5 py-2 text-base rounded-[14px] cursor-pointer',
+                        regimeFilter === key ? 'glass-active-pill text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                       )}
                     >
                       {label}
@@ -321,7 +321,7 @@ export function AnalyticsView({
                   ))}
                 </div>
 
-                <div role="group" aria-label="Category breakdown filter" className="inline-flex flex-wrap gap-1 rounded-xl border border-[#0B1220]/16 bg-[#FFFFFF]/90 p-1">
+                <div role="group" aria-label="Category breakdown filter" className="inline-flex flex-wrap gap-1 rounded-2xl border border-[#0B1220]/16 bg-[#FFFFFF]/90 p-1">
                   {(
                     [
                       ['all', 'All'],
@@ -336,8 +336,8 @@ export function AnalyticsView({
                       aria-pressed={categoryFilter === key}
                       onClick={() => setCategoryFilter(key)}
                       className={cn(
-                        'min-h-12 px-3.5 py-2 text-base rounded-lg cursor-pointer transition-colors',
-                        categoryFilter === key ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
+                        'glass-control-item min-h-12 px-3.5 py-2 text-base rounded-[14px] cursor-pointer',
+                        categoryFilter === key ? 'glass-active-pill text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                       )}
                     >
                       {label}

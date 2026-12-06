@@ -3,7 +3,7 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 rounded-xl border text-base font-medium focus-visible:outline-2 focus-visible:outline-[#0B1220] disabled:pointer-events-none disabled:opacity-40 cursor-pointer min-h-12 min-w-12 select-none whitespace-nowrap transition-all duration-150 active:scale-[0.985]',
+  'inline-flex items-center justify-center gap-2 rounded-[14px] border text-base font-medium focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[#0B1220] focus-visible:shadow-[0_0_0_2px_#FFFFFF] disabled:pointer-events-none disabled:opacity-40 cursor-pointer min-h-12 min-w-12 select-none whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-[120ms] ease-[cubic-bezier(0.2,0,0,1)] active:scale-[0.98]',
   {
     variants: {
       variant: {
@@ -17,6 +17,10 @@ const buttonVariants = cva(
           'border-[#0B1220]/25 bg-[#FFFFFF] text-[#0B1220] font-semibold hover:border-[#0B1220] hover:bg-[#F3F5F9]',
         glass:
           'border-[#0B1220]/16 bg-[#F3F5F9]/85 text-[#0B1220] hover:border-[#0B1220]/45 hover:bg-[#FFFFFF]',
+        activeGlass:
+          'glass-control-item glass-active-pill text-[#0B1220] font-semibold',
+        activeGlassStandalone:
+          'glass-control-item glass-active-pill-standalone text-[#0B1220] font-semibold',
         ghost:
           'border-transparent bg-transparent text-[#3B4558] hover:bg-[#0B1220]/[0.06] hover:text-[#0B1220]',
         warning:

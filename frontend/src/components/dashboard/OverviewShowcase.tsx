@@ -138,7 +138,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
         <div className="pointer-events-auto flex flex-wrap items-center gap-2.5 px-3 pt-2 lg:p-0 lg:absolute lg:top-4 lg:left-4 z-30">
           <Button
             size="sm"
-            variant={leftPanelOpen || mobileSheet === 'catalog' ? 'ink' : 'glass'}
+            variant={leftPanelOpen || mobileSheet === 'catalog' ? 'activeGlassStandalone' : 'glass'}
             onClick={() => {
               if (typeof window !== 'undefined' && window.innerWidth < 1024) {
                 setMobileSheet((m) => (m === 'catalog' ? 'none' : 'catalog'));
@@ -147,7 +147,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
               }
             }}
             aria-expanded={leftPanelOpen || mobileSheet === 'catalog'}
-            className="rounded-xl shadow-sm"
+            className="rounded-[14px] shadow-sm"
           >
             <Layers className="h-4 w-4" aria-hidden="true" />
             <span>Objects</span>
@@ -159,8 +159,8 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
           {selectedNoradId !== null ? (
             <Button
               size="sm"
-              variant={mobileSheet === 'telemetry' || rightPanelOpen ? 'ink' : 'glass'}
-              className="lg:hidden rounded-xl shadow-sm"
+              variant={mobileSheet === 'telemetry' || rightPanelOpen ? 'activeGlassStandalone' : 'glass'}
+              className="lg:hidden rounded-[14px] shadow-sm"
               onClick={() => {
                 const opening = !(mobileSheet === 'telemetry' || (mobileSheet !== 'catalog' && rightPanelOpen));
                 setMobileSheet(opening ? 'telemetry' : 'none');
@@ -175,11 +175,11 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
           <div ref={viewMenuRef} className="relative">
             <Button
               size="sm"
-              variant={viewMenuOpen ? 'ink' : 'glass'}
+              variant={viewMenuOpen ? 'activeGlassStandalone' : 'glass'}
               onClick={() => setViewMenuOpen((v) => !v)}
               aria-expanded={viewMenuOpen}
               aria-haspopup="dialog"
-              className="rounded-xl shadow-sm"
+              className="rounded-[14px] shadow-sm"
             >
               <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
               <span>View</span>
@@ -218,13 +218,13 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
                             aria-pressed={visible}
                             onClick={() => toggleCategory(cat.key)}
                             className={cn(
-                              'min-h-12 h-12 rounded-xl border px-3 text-sm font-medium cursor-pointer transition-colors flex items-center justify-center gap-1.5',
+                              'glass-control-item min-h-12 h-12 rounded-[14px] border px-3 text-sm font-medium cursor-pointer flex items-center justify-center gap-1.5',
                               visible
-                                ? 'border-[#0B1220] bg-[#0B1220] text-[#FFFFFF]'
+                                ? 'glass-active-pill text-[#0B1220] font-semibold'
                                 : 'border-[#0B1220]/20 bg-[#FFFFFF] text-[#3B4558] hover:text-[#0B1220]',
                             )}
                           >
-                            <span className={visible ? 'text-[#FFFFFF]' : cat.colorClass} aria-hidden="true">
+                            <span className={cat.colorClass} aria-hidden="true">
                               {cat.glyph}
                             </span>
                             <span>{cat.label}</span>
@@ -239,7 +239,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
                     <div className="grid grid-cols-2 gap-2">
                       <Button
                         size="sm"
-                        variant={showLabels ? 'ink' : 'default'}
+                        variant={showLabels ? 'activeGlass' : 'default'}
                         onClick={() => setShowLabels(!showLabels)}
                         aria-pressed={showLabels}
                       >
@@ -248,7 +248,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
                       </Button>
                       <Button
                         size="sm"
-                        variant={showTrajectory ? 'ink' : 'default'}
+                        variant={showTrajectory ? 'activeGlass' : 'default'}
                         onClick={() => setShowTrajectory(!showTrajectory)}
                         aria-pressed={showTrajectory}
                       >
@@ -257,7 +257,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
                       </Button>
                       <Button
                         size="sm"
-                        variant={showNadirTracks ? 'ink' : 'default'}
+                        variant={showNadirTracks ? 'activeGlass' : 'default'}
                         onClick={() => setShowNadirTracks(!showNadirTracks)}
                         aria-pressed={showNadirTracks}
                       >
@@ -266,7 +266,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
                       </Button>
                       <Button
                         size="sm"
-                        variant={globeLighting ? 'ink' : 'default'}
+                        variant={globeLighting ? 'activeGlass' : 'default'}
                         onClick={() => setGlobeLighting(!globeLighting)}
                         aria-pressed={globeLighting}
                       >
@@ -278,7 +278,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
 
                   <div className="space-y-2">
                     <div className="text-sm font-medium text-[#3B4558]">Camera angle</div>
-                    <div role="group" aria-label="Camera viewpoint presets" className="grid grid-cols-3 gap-1.5 rounded-xl border border-[#0B1220]/14 bg-[#FFFFFF] p-1">
+                    <div role="group" aria-label="Camera viewpoint presets" className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[#0B1220]/14 bg-[#FFFFFF] p-1">
                       {VIEW_PRESETS.map((preset) => (
                         <button
                           key={preset.key}
@@ -286,9 +286,9 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
                           aria-pressed={cameraPreset === preset.key}
                           onClick={() => selectCameraPreset(preset.key)}
                           className={cn(
-                            'min-h-12 h-12 px-2 text-sm rounded-lg cursor-pointer transition-colors',
+                            'glass-control-item min-h-12 h-12 px-2 text-sm rounded-[14px] cursor-pointer',
                             cameraPreset === preset.key
-                              ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold'
+                              ? 'glass-active-pill text-[#0B1220] font-semibold'
                               : 'text-[#3B4558] hover:text-[#0B1220]',
                           )}
                         >

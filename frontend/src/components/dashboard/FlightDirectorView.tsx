@@ -389,7 +389,7 @@ export function FlightDirectorView({
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
-                    variant={trackSelected ? 'ink' : 'ghost'}
+                    variant={trackSelected ? 'activeGlass' : 'ghost'}
                     disabled={selectedNoradId === null}
                     onClick={() => setTrackSelected(!trackSelected)}
                     aria-pressed={trackSelected}

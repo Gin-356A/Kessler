@@ -544,7 +544,8 @@ export function ManeuversView() {
               ) : null}
               <Button
                 size="sm"
-                variant={showEnvelopeNotice ? 'ink' : 'default'}
+                variant={showEnvelopeNotice ? 'activeGlass' : 'default'}
+                aria-pressed={showEnvelopeNotice}
                 onClick={() => setShowEnvelopeNotice((v) => !v)}
               >
                 <Info className="h-4 w-4" aria-hidden="true" />
@@ -1211,23 +1212,25 @@ export function ManeuversView() {
                             {latestManeuverAssessment.secondary_screening.coverage.eligible_objects} eligible ({latestManeuverAssessment.secondary_screening.completeness})
                           </p>
                         </div>
-                        <div className="inline-flex rounded-xl bg-[#FFFFFF]/80 border border-[#0B1220]/14 p-1 gap-1">
+                        <div className="inline-flex rounded-2xl bg-[#FFFFFF]/80 border border-[#0B1220]/14 p-1 gap-1">
                           <button
                             type="button"
+                            aria-pressed={secondaryFilter === 'all'}
                             onClick={() => setSecondaryFilter('all')}
                             className={cn(
-                              'min-h-12 h-12 px-4 text-base rounded-lg cursor-pointer transition-colors',
-                              secondaryFilter === 'all' ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
+                              'glass-control-item min-h-12 h-12 px-4 text-base rounded-[14px] cursor-pointer',
+                              secondaryFilter === 'all' ? 'glass-active-pill text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                             )}
                           >
                             All ({latestManeuverAssessment.secondary_screening.secondary_encounters.length})
                           </button>
                           <button
                             type="button"
+                            aria-pressed={secondaryFilter === 'conflicts'}
                             onClick={() => setSecondaryFilter('conflicts')}
                             className={cn(
-                              'min-h-12 h-12 px-4 text-base rounded-lg cursor-pointer transition-colors',
-                              secondaryFilter === 'conflicts' ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
+                              'glass-control-item min-h-12 h-12 px-4 text-base rounded-[14px] cursor-pointer',
+                              secondaryFilter === 'conflicts' ? 'glass-active-pill text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                             )}
                           >
                             Conflicts

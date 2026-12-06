@@ -197,28 +197,28 @@ export function CommandPalette({ satellites = [] }: { satellites?: readonly Sate
               <div className="flex flex-wrap gap-2.5">
                 <Button
                   size="sm"
-                  variant={globeLighting ? 'ink' : 'default'}
+                  variant={globeLighting ? 'activeGlass' : 'default'}
                   onClick={() => closeAndRun(() => setGlobeLighting(!globeLighting))}
                 >
                   Sunlight lighting: {globeLighting ? 'On' : 'Off'}
                 </Button>
                 <Button
                   size="sm"
-                  variant={showLabels ? 'ink' : 'default'}
+                  variant={showLabels ? 'activeGlass' : 'default'}
                   onClick={() => closeAndRun(() => setShowLabels(!showLabels))}
                 >
                   Labels: {showLabels ? 'On' : 'Off'}
                 </Button>
                 <Button
                   size="sm"
-                  variant={showTrajectory ? 'ink' : 'default'}
+                  variant={showTrajectory ? 'activeGlass' : 'default'}
                   onClick={() => closeAndRun(() => setShowTrajectory(!showTrajectory))}
                 >
                   Orbit track: {showTrajectory ? 'On' : 'Off'}
                 </Button>
                 <Button
                   size="sm"
-                  variant={showNadirTracks ? 'ink' : 'default'}
+                  variant={showNadirTracks ? 'activeGlass' : 'default'}
                   onClick={() => closeAndRun(() => setShowNadirTracks(!showNadirTracks))}
                 >
                   Nadir beam: {showNadirTracks ? 'On' : 'Off'}

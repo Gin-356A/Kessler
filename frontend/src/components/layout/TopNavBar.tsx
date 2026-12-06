@@ -199,10 +199,10 @@ export function TopNavBar({
           </div>
         </button>
 
-        {/* Center: At most 5 top-level navigation items (>= 56px tall, #0B1220 active pill) */}
+        {/* Center: Primary navigation items (h >= 48px, shared active frosted glass pill) */}
         <nav
           aria-label="Primary"
-          className="hidden lg:flex items-center gap-1.5 rounded-xl bg-[#FFFFFF]/80 p-1 border border-[#0B1220]/12"
+          className="hidden lg:flex items-center gap-1.5 rounded-2xl bg-[#FFFFFF]/80 p-1 border border-[#0B1220]/12"
         >
           {PRIMARY_NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
@@ -214,23 +214,32 @@ export function TopNavBar({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => handleSelectTab(item.id)}
                 className={cn(
-                  'relative min-h-14 h-14 inline-flex items-center gap-2 rounded-lg px-4 text-base whitespace-nowrap cursor-pointer transition-colors',
-                  active ? 'text-[#FFFFFF] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
+                  'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-2 rounded-[14px] px-4 text-base whitespace-nowrap cursor-pointer',
+                  active ? 'text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                 )}
               >
-                {active ? (
+                {prefersReduced ? (
+                  <AnimatePresence initial={false}>
+                    {active ? (
+                      <motion.span
+                        key={item.id}
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.12 }}
+                        className="glass-active-pill pointer-events-none absolute inset-0"
+                      />
+                    ) : null}
+                  </AnimatePresence>
+                ) : active ? (
                   <motion.span
                     layoutId="kessler-nav-indicator"
-                    transition={
-                      prefersReduced
-                        ? { duration: 0 }
-                        : { type: 'spring', stiffness: 420, damping: 36 }
-                    }
-                    className="absolute inset-0 rounded-lg bg-[#0B1220]"
+                    transition={{ duration: 0.4, ease: [0.2, 0, 0, 1] }}
+                    className="glass-active-pill pointer-events-none absolute inset-0"
                   />
                 ) : null}
                 <Icon
-                  className={cn('relative z-10 h-4 w-4', active ? 'text-[#FFFFFF]' : 'text-[#3B4558]')}
+                  className={cn('relative z-10 h-4 w-4', active ? 'text-[#0B1220]' : 'text-[#3B4558]')}
                   aria-hidden="true"
                 />
                 <span className="relative z-10">{item.label}</span>
@@ -238,7 +247,9 @@ export function TopNavBar({
                   <span
                     className={cn(
                       'relative z-10 rounded-full px-2 py-0.5 text-sm font-semibold tabular-nums',
-                      active ? 'bg-[#FFFFFF]/20 text-[#FFFFFF]' : 'bg-[#FEF7E6] text-[#946200]',
+                      active
+                        ? 'border border-[#946200]/25 bg-[#FEF7E6] text-[#7A5000]'
+                        : 'bg-[#FEF7E6] text-[#7A5000]',
                     )}
                   >
                     {detectedEvents}
@@ -253,11 +264,12 @@ export function TopNavBar({
               type="button"
               aria-expanded={moreOpen}
               aria-haspopup="dialog"
+              data-active={moreActive ? 'true' : undefined}
               onClick={() => setMoreOpen((v) => !v)}
               className={cn(
-                'relative min-h-14 h-14 inline-flex items-center gap-2 rounded-lg px-4 text-base whitespace-nowrap cursor-pointer transition-colors',
+                'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-2 rounded-[14px] px-4 text-base whitespace-nowrap cursor-pointer',
                 moreActive
-                  ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold'
+                  ? 'glass-active-pill text-[#0B1220] font-semibold'
                   : moreOpen
                     ? 'bg-[#0B1220]/10 text-[#0B1220] font-medium'
                     : 'text-[#3B4558] hover:text-[#0B1220]',
@@ -294,9 +306,9 @@ export function TopNavBar({
                           aria-current={active ? 'page' : undefined}
                           onClick={() => handleSelectTab(item.id)}
                           className={cn(
-                            'min-h-12 flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-base cursor-pointer transition-colors',
+                            'glass-control-item min-h-12 flex w-full items-center gap-3 rounded-[14px] px-3.5 py-2.5 text-left text-base cursor-pointer',
                             active
-                              ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold'
+                              ? 'glass-active-pill text-[#0B1220] font-semibold'
                               : 'text-[#0B1220] hover:bg-[#FFFFFF]',
                           )}
                         >
@@ -439,13 +451,22 @@ export function TopNavBar({
                   aria-current={active ? 'page' : undefined}
                   onClick={() => handleSelectTab(item.id)}
                   className={cn(
-                    'min-h-14 flex w-full items-center justify-between rounded-xl px-4 py-3 text-left text-base cursor-pointer transition-colors',
-                    active ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold' : 'text-[#0B1220] hover:bg-[#FFFFFF]',
+                    'glass-control-item min-h-14 flex w-full items-center justify-between rounded-[14px] px-4 py-3 text-left text-base cursor-pointer',
+                    active ? 'glass-active-pill text-[#0B1220] font-semibold' : 'text-[#0B1220] hover:bg-[#FFFFFF]',
                   )}
                 >
                   <span>{item.label}</span>
                   {item.id === 'conjunctions' && detectedEvents > 0 ? (
-                    <span className={cn('text-sm font-semibold tabular-nums', active ? 'text-[#FFFFFF]' : 'text-[#946200]')}>{detectedEvents}</span>
+                    <span
+                      className={cn(
+                        'rounded-full px-2 py-0.5 text-sm font-semibold tabular-nums',
+                        active
+                          ? 'border border-[#946200]/25 bg-[#FEF7E6] text-[#7A5000]'
+                          : 'bg-[#FEF7E6] text-[#7A5000]',
+                      )}
+                    >
+                      {detectedEvents}
+                    </span>
                   ) : null}
                 </button>
               );

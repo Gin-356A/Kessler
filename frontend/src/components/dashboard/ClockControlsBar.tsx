@@ -1,4 +1,4 @@
-import { motion, useReducedMotion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Pause, Play, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
 import { MOTION_EASE } from '@/components/ui/motion';
@@ -46,7 +46,7 @@ export function ClockControlsBar({ offlineMode }: { offlineMode: boolean }) {
       <div
         role="group"
         aria-label="Simulation clock mode"
-        className="inline-flex flex-wrap rounded-xl border border-[#0B1220]/14 bg-[#FFFFFF]/80 p-1 gap-1"
+        className="inline-flex flex-wrap rounded-2xl border border-[#0B1220]/14 bg-[#FFFFFF]/80 p-1 gap-1"
       >
         {(['realtime', 'demonstration', 'playback'] as SimulationClockMode[]).map((m) => {
           const disabled = (m === 'realtime' && offlineMode) || (m === 'playback' && !canPlayback);
@@ -59,11 +59,33 @@ export function ClockControlsBar({ offlineMode }: { offlineMode: boolean }) {
               onClick={() => setClockMode(m)}
               aria-pressed={active}
               className={cn(
-                'min-h-12 h-12 rounded-lg px-3 sm:px-4 text-base cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors whitespace-nowrap',
-                active ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
+                'glass-control-item relative min-h-12 h-12 rounded-[14px] px-3 sm:px-4 text-base cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap',
+                active ? 'text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
               )}
             >
-              {m === 'demonstration' ? 'Fixed demo' : m === 'realtime' ? 'Real-time' : 'Playback'}
+              {prefersReduced ? (
+                <AnimatePresence initial={false}>
+                  {active ? (
+                    <motion.span
+                      key={m}
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.12 }}
+                      className="glass-active-pill pointer-events-none absolute inset-0"
+                    />
+                  ) : null}
+                </AnimatePresence>
+              ) : active ? (
+                <motion.span
+                  layoutId="kessler-clock-mode-indicator"
+                  transition={{ duration: 0.4, ease: [0.2, 0, 0, 1] }}
+                  className="glass-active-pill pointer-events-none absolute inset-0"
+                />
+              ) : null}
+              <span className="relative z-10">
+                {m === 'demonstration' ? 'Fixed demo' : m === 'realtime' ? 'Real-time' : 'Playback'}
+              </span>
             </button>
           );
         })}
@@ -99,9 +121,9 @@ export function ClockControlsBar({ offlineMode }: { offlineMode: boolean }) {
                 aria-pressed={playbackSpeed === sp}
                 onClick={() => setPlaybackSpeed(sp)}
                 className={cn(
-                  'min-h-12 h-12 rounded-xl px-3 text-base tabular-nums cursor-pointer transition-colors',
+                  'glass-control-item min-h-12 h-12 rounded-[14px] px-3 text-base tabular-nums cursor-pointer',
                   playbackSpeed === sp
-                    ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold'
+                    ? 'glass-active-pill text-[#0B1220] font-semibold'
                     : 'text-[#3B4558] hover:text-[#0B1220]',
                 )}
               >

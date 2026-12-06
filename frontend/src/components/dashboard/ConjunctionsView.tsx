@@ -361,7 +361,8 @@ export function ConjunctionsView({
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 size="md"
-                variant={showParameters ? 'ink' : 'default'}
+                variant={showParameters ? 'activeGlass' : 'default'}
+                aria-pressed={showParameters}
                 onClick={() => setShowParameters((v) => !v)}
               >
                 <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
@@ -369,7 +370,8 @@ export function ConjunctionsView({
               </Button>
               <Button
                 size="md"
-                variant={showNotice ? 'ink' : 'default'}
+                variant={showNotice ? 'activeGlass' : 'default'}
+                aria-pressed={showNotice}
                 onClick={() => setShowNotice((v) => !v)}
               >
                 <Info className="h-4 w-4" aria-hidden="true" />
@@ -854,7 +856,7 @@ export function ConjunctionsView({
                   <div
                     role="group"
                     aria-label="Filter by risk level"
-                    className="inline-flex flex-wrap rounded-xl bg-[#FFFFFF]/80 border border-[#0B1220]/14 p-1 gap-1"
+                    className="inline-flex flex-wrap rounded-2xl bg-[#FFFFFF]/80 border border-[#0B1220]/14 p-1 gap-1"
                   >
                     {(
                       [
@@ -867,10 +869,11 @@ export function ConjunctionsView({
                       <button
                         key={key}
                         type="button"
+                        aria-pressed={riskFilter === key}
                         onClick={() => setRiskFilter(key)}
                         className={cn(
-                          'min-h-12 h-12 px-4 text-base rounded-lg cursor-pointer transition-colors',
-                          riskFilter === key ? 'bg-[#0B1220] text-[#FFFFFF] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
+                          'glass-control-item min-h-12 h-12 px-4 text-base rounded-[14px] cursor-pointer',
+                          riskFilter === key ? 'glass-active-pill text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                         )}
                       >
                         {label}
