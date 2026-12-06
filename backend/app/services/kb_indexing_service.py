@@ -11,9 +11,14 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import chromadb
 import numpy as np
-from chromadb.config import Settings
+
+try:
+    import chromadb
+    from chromadb.config import Settings
+except ImportError:  # Optional vector store dependency
+    chromadb = None  # type: ignore[assignment]
+    Settings = None  # type: ignore[assignment,misc]
 
 from app import config
 from app.models.knowledge_base import PermissionStatus
@@ -40,6 +45,12 @@ class IndexingError(Exception):
 
 class ConcurrentIndexingError(IndexingError):
     pass
+
+
+def _persistent_chroma_client(gen_dir: str) -> Any:
+    if chromadb is None or Settings is None:
+        raise IndexingError("Optional dependency 'chromadb' is not installed.")
+    return chromadb.PersistentClient(path=gen_dir, settings=Settings(anonymized_telemetry=False))
 
 
 def _get_peak_rss_mb() -> float:
@@ -311,7 +322,7 @@ def _collect_reusable_embeddings(
 
     wanted = {ch.chunk_id: (ch.chunk_content_hash, inp_hash) for ch, _, inp_hash in admitted}
     gen_dir = os.path.join(chroma_dir, "generations", gen_name)
-    client = chromadb.PersistentClient(path=gen_dir, settings=Settings(anonymized_telemetry=False))
+    client = _persistent_chroma_client(gen_dir)
     reused: Dict[str, np.ndarray] = {}
     try:
         col = client.get_collection(name=collection_name, embedding_function=None)
@@ -446,7 +457,7 @@ def build_vector_index(
 
         t_write0 = time.perf_counter()
         os.makedirs(gen_dir, exist_ok=True)
-        client = chromadb.PersistentClient(path=gen_dir, settings=Settings(anonymized_telemetry=False))
+        client = _persistent_chroma_client(gen_dir)
         try:
             col = client.get_or_create_collection(
                 name=col_name,
@@ -582,7 +593,7 @@ def validate_index_offline(
     }
 
     gen_dir = os.path.join(c_dir, "generations", gen_name)
-    client = chromadb.PersistentClient(path=gen_dir, settings=Settings(anonymized_telemetry=False))
+    client = _persistent_chroma_client(gen_dir)
     seen_ids: List[str] = []
     meta_mismatches = 0
     vec_errors = 0
@@ -735,7 +746,7 @@ def diagnostic_search(
                 chunks_by_id[ch.chunk_id] = ch
 
     gen_dir = os.path.join(c_dir, "generations", val_report.active_generation)
-    client = chromadb.PersistentClient(path=gen_dir, settings=Settings(anonymized_telemetry=False))
+    client = _persistent_chroma_client(gen_dir)
     matches: List[DiagnosticSearchMatch] = []
     t_q0 = time.perf_counter()
     try:

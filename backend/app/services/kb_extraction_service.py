@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import os
 import re
@@ -5,8 +7,16 @@ import unicodedata
 from collections import Counter
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from bs4 import BeautifulSoup, Tag
-from pypdf import PdfReader
+try:
+    from bs4 import BeautifulSoup, Tag
+except ImportError:  # Optional HTML extraction dependency
+    BeautifulSoup = None  # type: ignore[assignment,misc]
+    Tag = object  # type: ignore[assignment,misc]
+
+try:
+    from pypdf import PdfReader
+except ImportError:  # Optional PDF extraction dependency
+    PdfReader = None  # type: ignore[assignment,misc]
 
 from app.models.knowledge_base import DocumentFormat, DocumentMetadataRecord
 from app.models.knowledge_base_processing import (
@@ -188,6 +198,8 @@ def extract_pdf_document(
     assert doc.relative_path is not None
     assert doc.sha256 is not None
     abs_path = _resolve_safe_path(kb_base_dir, doc.relative_path)
+    if PdfReader is None:
+        raise ImportError("Optional dependency 'pypdf' is required to extract PDF documents.")
     reader = PdfReader(abs_path)
     total_pages = len(reader.pages)
     doc_warnings: List[str] = []
@@ -471,6 +483,8 @@ def _extract_single_html_artifact(
     if _sha256_bytes(raw_bytes) != artifact_sha:
         raise ValueError(f"Artifact SHA-256 mismatch for {rel_path}")
 
+    if BeautifulSoup is None:
+        raise ImportError("Optional dependency 'beautifulsoup4' is required to extract HTML documents.")
     soup = BeautifulSoup(raw_bytes.decode("utf-8", errors="replace"), "html.parser")
     for junk in soup.find_all(["script", "style", "noscript", "nav", "footer", "aside"]):
         junk.decompose()

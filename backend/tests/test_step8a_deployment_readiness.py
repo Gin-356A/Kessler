@@ -105,3 +105,40 @@ def test_sqlite_wal_busy_timeout_and_atomic_recovery(tmp_path, monkeypatch):
     assert loaded is not None
     assert loaded.object_name == "ISS (ZARYA)"
     satellite_service.reset_cache(clear_persistent=False)
+
+
+def test_app_startup_without_optional_rag_dependencies(tmp_path):
+    import subprocess
+    import sys
+
+    db_file = tmp_path / "no_rag_test.db"
+    backend_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    script = "\n".join(
+        [
+            "import importlib.abc, os, sys",
+            f"sys.path.insert(0, {backend_root!r})",
+            "BLOCK = {'torch', 'sentence_transformers', 'transformers', 'chromadb', 'safetensors', 'tokenizers', 'pypdf', 'bs4'}",
+            "class Blocker(importlib.abc.MetaPathFinder):",
+            "    def find_spec(self, name, path, target=None):",
+            "        if name.split('.')[0] in BLOCK:",
+            "            raise ImportError(f'Simulated missing optional dependency: {name}')",
+            "sys.meta_path.insert(0, Blocker())",
+            "from fastapi.testclient import TestClient",
+            "from app.main import app",
+            "with TestClient(app) as client:",
+            "    assert client.get('/health').status_code == 200",
+            "    assert client.get('/api/satellites/summary').status_code == 200",
+            "    assert client.get('/api/knowledge/status').status_code == 200",
+        ]
+    )
+    env = os.environ.copy()
+    env.update(
+        {
+            "KESSLER_OFFLINE_MODE": "1",
+            "KESSLER_SKIP_PRELOAD": "1",
+            "KESSLER_CACHE_DB_PATH": str(db_file),
+            "AI_ENABLED": "0",
+        }
+    )
+    res = subprocess.run([sys.executable, "-c", script], cwd=backend_root, env=env, capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, f"stderr={res.stderr}"
