@@ -242,6 +242,41 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByText('qwen2.5:7b-instruct')).toBeInTheDocument();
   });
 
+  it('opens Keyboard shortcuts dialog from mobile drawer with pointer-events enabled and closes via Close button', () => {
+    renderWithProvider(
+      <TopNavBar
+        health={{ application: 'Kessler', status: 'operational', version: '0.2.0' }}
+        readiness={{
+          status: 'ready',
+          version: '0.2.0',
+          total_tracked: 600,
+          data_source_status: 'live',
+          offline_mode: false,
+          session_store_initialized: true,
+        }}
+        healthError={false}
+        isFetchingHealth={false}
+        offlineMode={false}
+        dataSourceStatus="live"
+        freshness="fresh"
+        summary={SAMPLE_SUMMARY}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard shortcuts' }));
+
+    const dialog = document.querySelector('dialog[aria-labelledby="shortcuts-dialog-title"]');
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveAttribute('open');
+    expect(dialog).toHaveClass('pointer-events-auto');
+    expect(dialog?.closest('header')).toBeNull();
+
+    const closeBtn = screen.getByRole('button', { name: 'Close' });
+    fireEvent.click(closeBtn);
+    expect(dialog).not.toHaveAttribute('open');
+  });
+
   it('executes conjunction screening, populates encounter inspector, and respects Pc disclosure', async () => {
     const fetchMock = vi.fn().mockImplementation((url: string) => {
       if (url.startsWith('/api/collisions/screen')) {
@@ -1200,18 +1235,18 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByText('Every fragment became another object to avoid.')).toBeInTheDocument();
     expect(screen.getByText(/Kessler syndrome/i)).toBeInTheDocument();
     expect(screen.getByText(/Kessler tracks 600 of them\./i)).toBeInTheDocument();
-    const skipIntroBtn = screen.getByRole('button', { name: 'Skip intro' });
-    expect(skipIntroBtn).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Pause video' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip intro' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pause video' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Play video' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Skip video' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Skip to app' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Still view/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Jump to scene/i })).not.toBeInTheDocument();
 
     const videoStage = document.getElementById('landing-video-stage');
-    expect(videoStage?.querySelectorAll('button')).toHaveLength(2);
+    expect(videoStage?.querySelectorAll('button')).toHaveLength(0);
 
-    fireEvent.click(skipIntroBtn);
+    fireEvent.click(screen.getByRole('button', { name: 'Enter orbital picture' }));
     expect(screen.getByTestId('landing-tab')).toHaveTextContent('earth-orbit');
   });
 
@@ -1227,7 +1262,7 @@ describe('Kessler product-wide redesign verification', () => {
         />
       </MotionConfig>,
     );
-    expect(screen.getByRole('button', { name: 'Play video' })).toBeInTheDocument();
+    expect(document.getElementById('landing-video-stage')?.querySelectorAll('button')).toHaveLength(0);
     expect(screen.getAllByText('One collision can make more.').length).toBeGreaterThanOrEqual(2);
   });
 

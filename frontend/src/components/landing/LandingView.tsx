@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfigContext, motion, useReducedMotion } from 'framer-motion';
-import { Globe2, Pause, Play, ShieldAlert } from 'lucide-react';
+import { Globe2, ShieldAlert } from 'lucide-react';
 import { CesiumGlobe } from '@/components/globe/CesiumGlobe';
 import { GlobeErrorBoundary } from '@/components/globe/GlobeErrorBoundary';
 import { MOTION_EASE } from '@/components/ui/motion';
@@ -325,31 +325,6 @@ export function LandingView({
     [prefersReduced],
   );
 
-  const toggleIntroVideo = () => {
-    if (endTransitionTimerRef.current !== null) {
-      window.clearTimeout(endTransitionTimerRef.current);
-      endTransitionTimerRef.current = null;
-    }
-    const next = !videoPlaying;
-    if (next && !videoAvailable) {
-      setVideoAvailable(true);
-    }
-    setVideoPlaying(next);
-    const v = videoRef.current;
-    if (!v) return;
-    if (next) {
-      setVideoEnded(false);
-      if (v.ended) {
-        v.currentTime = 0;
-      }
-      v.play().catch(() => {
-        // Offline / browser autoplay policy fallback
-      });
-    } else {
-      v.pause();
-    }
-  };
-
   const enterOrbitalPicture = () => {
     if (endTransitionTimerRef.current !== null) {
       window.clearTimeout(endTransitionTimerRef.current);
@@ -479,7 +454,7 @@ export function LandingView({
           </div>
         </header>
 
-        {/* Bottom overlay: left-aligned headline (48px above controls) + 2 controls & credit */}
+        {/* Bottom overlay: left-aligned headline (48px above credit) */}
         <div className={cn('relative z-10 w-full pb-8 md:pb-10 pt-16', LANDING_MARGIN)}>
           <div className="max-w-4xl mb-12">
             {showStaticStatementList ? (
@@ -514,33 +489,9 @@ export function LandingView({
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-4 min-w-0">
-              <button
-                type="button"
-                aria-label={videoPlaying ? 'Pause video' : 'Play video'}
-                onClick={toggleIntroVideo}
-                className="landing-glass-control h-12 w-12 min-h-12 min-w-12 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer select-none"
-              >
-                {videoPlaying ? (
-                  <Pause className="h-5 w-5" aria-hidden="true" />
-                ) : (
-                  <Play className="h-5 w-5 translate-x-[1px]" aria-hidden="true" />
-                )}
-              </button>
-              <span className="text-[14px] leading-snug text-[#FFFFFF]/80 max-w-[175px] sm:max-w-none">
-                Video: NASA&apos;s Scientific Visualization Studio
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={enterOrbitalPicture}
-              className="landing-solid-control h-14 min-h-14 rounded-full bg-[#FFFFFF] px-6 text-[16px] font-semibold leading-none text-[#0B1220] hover:bg-[#FFFFFF]/90 inline-flex items-center justify-center shrink-0 cursor-pointer select-none whitespace-nowrap"
-            >
-              Skip intro
-            </button>
-          </div>
+          <p className="text-[14px] leading-snug text-[#FFFFFF]/80">
+            Video: NASA&apos;s Scientific Visualization Studio
+          </p>
         </div>
       </section>
 
