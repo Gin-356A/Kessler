@@ -98,6 +98,7 @@ _capacity_semaphore = threading.BoundedSemaphore(
 _cache_lock = threading.RLock()
 _cache_generation: int = 0
 _result_cache: "OrderedDict[str, Tuple[float, ScreeningSummary, List[ConjunctionEvent], bool]]" = OrderedDict()
+_result_cache_evidence_meta: Dict[str, Tuple[Tuple[SatelliteRecord, ...], str, str]] = {}
 _fast_cache_key_map: "OrderedDict[Tuple[Any, ...], str]" = OrderedDict()
 _inflight_futures: Dict[str, _InflightSlot] = {}
 _latest_completed_summary: Optional[ScreeningSummary] = None
@@ -195,6 +196,7 @@ def clear_collision_cache() -> None:
     with _cache_lock:
         _cache_generation += 1
         _result_cache.clear()
+        _result_cache_evidence_meta.clear()
         _fast_cache_key_map.clear()
         _latest_completed_summary = None
         _latest_completed_dataset_id = None
@@ -1824,7 +1826,10 @@ def _register_trusted_screening_evidence(
         return
     by_norad = {r.norad_cat_id: r for r in selected}
     with _evidence_lock:
-        for ev in events:
+        max_entries = max(1, config.MANEUVER_MAX_EVIDENCE_ENTRIES)
+        prioritized = list(events[:max_entries])
+        # Register lowest-priority first so the closest (top) events sit at the MRU end and never self-evict
+        for ev in reversed(prioritized):
             rec_a = by_norad.get(ev.object_a.norad_cat_id)
             rec_b = by_norad.get(ev.object_b.norad_cat_id)
             if rec_a is None or rec_b is None:
@@ -2427,6 +2432,7 @@ def screen_collisions(
                 norm_cat,
                 ref_time_mode,
             )
+            cached_hit: Optional[Tuple[ScreeningSummary, List[ConjunctionEvent], Optional[Tuple[Tuple[SatelliteRecord, ...], str, str]]]] = None
             with _cache_lock:
                 if _shutdown_flag.is_set():
                     raise ScreeningOverloadError("Collision screening is shutting down.")
@@ -2438,10 +2444,20 @@ def screen_collisions(
                         if is_complete and (time.monotonic() - cached_at) <= COLLISION_RESULT_CACHE_TTL_SECONDS:
                             _fast_cache_key_map.move_to_end(fast_key)
                             _result_cache.move_to_end(mapped_key)
-                            return _format_response_from_cached(
-                                cached_summary, cached_events, limit, eval_ref_time, served_from_cache=True
-                            )
-                    _fast_cache_key_map.pop(fast_key, None)
+                            cached_hit = (cached_summary, cached_events, _result_cache_evidence_meta.get(mapped_key))
+                        else:
+                            _fast_cache_key_map.pop(fast_key, None)
+                    else:
+                        _fast_cache_key_map.pop(fast_key, None)
+            if cached_hit is not None:
+                c_sum, c_evs, c_meta = cached_hit
+                if c_meta is not None:
+                    _register_trusted_screening_evidence(
+                        c_evs[:limit], c_meta[0], c_meta[1], c_meta[2], c_sum.completeness, eval_ref_time
+                    )
+                return _format_response_from_cached(
+                    c_sum, c_evs, limit, eval_ref_time, served_from_cache=True
+                )
 
     if (
         evaluator is None
@@ -2554,6 +2570,7 @@ def screen_collisions(
     existing_slot: Optional[_InflightSlot] = None
     start_gen = 0
 
+    cached_main_hit: Optional[Tuple[ScreeningSummary, List[ConjunctionEvent], Optional[Tuple[Tuple[SatelliteRecord, ...], str, str]]]] = None
     with _cache_lock:
         if _shutdown_flag.is_set():
             raise ScreeningOverloadError("Collision screening is shutting down.")
@@ -2563,16 +2580,27 @@ def screen_collisions(
             cached_at, cached_summary, cached_events, is_complete = cached
             if is_complete and (now_mono - cached_at) <= COLLISION_RESULT_CACHE_TTL_SECONDS:
                 _result_cache.move_to_end(cache_key)
-                return _format_response_from_cached(
-                    cached_summary, cached_events, limit, eval_ref_time, served_from_cache=True
-                )
-            _result_cache.pop(cache_key, None)
+                cached_main_hit = (cached_summary, cached_events, _result_cache_evidence_meta.get(cache_key))
+            else:
+                _result_cache.pop(cache_key, None)
+                _result_cache_evidence_meta.pop(cache_key, None)
 
-        existing_slot = _inflight_futures.get(cache_key)
-        if existing_slot is None:
-            owned_slot = _InflightSlot()
-            _inflight_futures[cache_key] = owned_slot
-            start_gen = _cache_generation
+        if cached_main_hit is None:
+            existing_slot = _inflight_futures.get(cache_key)
+            if existing_slot is None:
+                owned_slot = _InflightSlot()
+                _inflight_futures[cache_key] = owned_slot
+                start_gen = _cache_generation
+
+    if cached_main_hit is not None:
+        c_sum, c_evs, c_meta = cached_main_hit
+        if c_meta is not None:
+            _register_trusted_screening_evidence(
+                c_evs[:limit], c_meta[0], c_meta[1], c_meta[2], c_sum.completeness, eval_ref_time
+            )
+        return _format_response_from_cached(
+            c_sum, c_evs, limit, eval_ref_time, served_from_cache=True
+        )
 
     if existing_slot is not None:
         if not existing_slot.done.wait(timeout=COLLISION_SCREENING_TIMEOUT_SECONDS + 5.0):
@@ -2642,9 +2670,11 @@ def screen_collisions(
                     with _cache_lock:
                         if _cache_generation == start_gen:
                             _result_cache[cache_key] = (time.monotonic(), summary, events, True)
+                            _result_cache_evidence_meta[cache_key] = (tuple(selected), dataset_id, metadata_digest)
                             _result_cache.move_to_end(cache_key)
                             while len(_result_cache) > COLLISION_RESULT_CACHE_MAX_SIZE:
-                                _result_cache.popitem(last=False)
+                                evicted_k, _ = _result_cache.popitem(last=False)
+                                _result_cache_evidence_meta.pop(evicted_k, None)
                             if fast_key is not None:
                                 _fast_cache_key_map[fast_key] = cache_key
                                 _fast_cache_key_map.move_to_end(fast_key)

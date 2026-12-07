@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeEstimatedApsisKm,
+  computeOsculatingElementsFromGcrs,
+  gcrsKmToEcefMeters,
   interpolateTrajectorySample,
   isValidGeographicPosition,
   segmentTrajectoryForGlobe,
@@ -71,5 +73,25 @@ describe('coordinates and trajectory math', () => {
 
     expect(interpolateTrajectorySample(samples, t0 - 1000, 60)).toBeNull();
     expect(interpolateTrajectorySample(samples, t0 + 61_000, 60)).toBeNull();
+  });
+
+  it('transforms GCRS km vectors to ECEF meters and computes osculating orbital elements from GCRS state vectors', () => {
+    const ecef = gcrsKmToEcefMeters({ x_km: 6780, y_km: 0, z_km: 400 }, '2026-12-03T12:00:00Z');
+    expect(ecef).not.toBeNull();
+    if (ecef) {
+      expect(Math.hypot(ecef.x, ecef.y, ecef.z)).toBeCloseTo(Math.hypot(6780, 400) * 1000, 1);
+    }
+    expect(gcrsKmToEcefMeters({ x_km: Number.NaN, y_km: 0, z_km: 0 }, '2026-12-03T12:00:00Z')).toBeNull();
+
+    const osc = computeOsculatingElementsFromGcrs(
+      { x_km: 6780, y_km: 0, z_km: 0 },
+      { vx_km_s: 0, vy_km_s: 4.8, vz_km_s: 6.0, speed_km_s: 7.6837 },
+    );
+    expect(osc).not.toBeNull();
+    if (osc) {
+      expect(osc.semiMajorAxisKm).toBeGreaterThan(6700);
+      expect(osc.inclinationDeg).toBeCloseTo(51.34, 1);
+      expect(osc.periodMinutes).toBeGreaterThan(85);
+    }
   });
 });

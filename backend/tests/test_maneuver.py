@@ -1378,3 +1378,48 @@ class TestPhase4BTargetedClosureRegression:
         assert pointwise_ok is True
         assert dom_status == ContinuousDomainStatus.UNRESOLVED
         lw.trajectory_handle.release()
+
+    def test_13_prioritized_trusted_evidence_retains_top_events_and_restores_on_cache_hit(self):
+        with patch.object(config, "MANEUVER_MAX_EVIDENCE_ENTRIES", 1):
+            scr = self._setup_mock_conj()
+            assert len(scr.events) >= 1
+            top_ev = scr.events[0]
+            second_ev = top_ev.model_copy(
+                update={
+                    "event_id": "ev-secondary-lower-priority",
+                    "minimum_separation_km": top_ev.minimum_separation_km + 5.0,
+                }
+            )
+            two_events = [top_ev, second_ev]
+
+            collision_service.clear_collision_cache()
+            with patch.object(
+                collision_service,
+                "_run_screening_core",
+                return_value=(scr.summary, two_events, True),
+            ):
+                scr_first = collision_service.screen_collisions(
+                    mode=ScreeningMode.SATELLITES_VS_DEBRIS,
+                    start_time=BASE_TIME,
+                    horizon_hours=4.0,
+                    threshold_km=50.0,
+                )
+                assert scr_first.summary.served_from_cache is False
+                resolved_ev, _ = collision_service.resolve_trusted_conjunction_by_id(top_ev.event_id)
+                assert resolved_ev.event_id == top_ev.event_id
+
+            # Simulate LRU eviction by an unrelated screening while _result_cache still holds scr_first
+            with collision_service._evidence_lock:
+                collision_service._trusted_evidence_store.clear()
+                collision_service._trusted_evidence_owners.clear()
+                collision_service._trusted_evidence_by_event.clear()
+
+            scr_cached = collision_service.screen_collisions(
+                mode=ScreeningMode.SATELLITES_VS_DEBRIS,
+                start_time=BASE_TIME,
+                horizon_hours=4.0,
+                threshold_km=50.0,
+            )
+            assert scr_cached.summary.served_from_cache is True
+            restored_ev, _ = collision_service.resolve_trusted_conjunction_by_id(top_ev.event_id)
+            assert restored_ev.event_id == top_ev.event_id

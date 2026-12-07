@@ -9,8 +9,12 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-import chromadb
-from chromadb.config import Settings
+try:
+    import chromadb
+    from chromadb.config import Settings
+except ImportError:  # Optional vector store dependency
+    chromadb = None  # type: ignore[assignment]
+    Settings = None  # type: ignore[assignment,misc]
 
 from app import config
 from app.models.knowledge_base import PermissionStatus, SourceAuthority
@@ -677,6 +681,8 @@ def retrieve_evidence(
                 and (auth_filter is None or ch.source_authority in auth_filter)
             )
             if eligible_filtered_cnt > 0:
+                if chromadb is None or Settings is None:
+                    raise RetrievalUnavailableError("Optional dependency 'chromadb' is not installed.")
                 client = chromadb.PersistentClient(path=gen_dir, settings=Settings(anonymized_telemetry=False))
                 try:
                     col = client.get_collection(name=snap.collection_name, embedding_function=None)

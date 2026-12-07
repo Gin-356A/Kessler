@@ -31,6 +31,7 @@ from urllib.parse import quote, urlencode
 import httpx
 from skyfield.api import EarthSatellite, load as sf_load
 
+from app import config
 from app.config import (
     CACHE_DURATION_SECONDS,
     CELESTRAK_BASE_URL,
@@ -126,8 +127,17 @@ _refresh_threads: Dict[SatelliteCategory, threading.Thread] = {}
 _shutdown_event = threading.Event()
 
 
+_INITIAL_CONFIG_DB_PATH = KESSLER_CACHE_DB_PATH
+_INITIAL_ENV_DB_PATH = os.environ.get("KESSLER_CACHE_DB_PATH")
+
+
 def _get_db_path() -> Path:
-    return Path(os.environ.get("KESSLER_CACHE_DB_PATH") or KESSLER_CACHE_DB_PATH)
+    if KESSLER_CACHE_DB_PATH != _INITIAL_CONFIG_DB_PATH:
+        return Path(KESSLER_CACHE_DB_PATH)
+    env_override = os.environ.get("KESSLER_CACHE_DB_PATH")
+    if env_override and env_override != _INITIAL_ENV_DB_PATH:
+        return Path(config._resolve_db_path(env_override))
+    return Path(KESSLER_CACHE_DB_PATH)
 
 
 def _is_offline_mode() -> bool:
@@ -765,16 +775,6 @@ def _fetch_and_parse_with_meta(
 
     records, parse_warnings = _parse_csv(csv_text, category, source_category)
     return records, parse_warnings, len(records) == 0, None, False
-
-
-def _fetch_and_parse(
-    url: str,
-    category: SatelliteCategory,
-    source_category: str,
-) -> Tuple[List[SatelliteRecord], List[str]]:
-    """Fetch CSV from *url*, parse it, and return (records, warnings)."""
-    records, warnings, _, _, _ = _fetch_and_parse_with_meta(url, category, source_category)
-    return records, warnings
 
 
 def _fetch_iss_with_meta() -> Tuple[List[SatelliteRecord], List[str], Optional[int], bool]:

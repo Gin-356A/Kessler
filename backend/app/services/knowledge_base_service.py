@@ -11,7 +11,11 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urljoin, urlparse
 
 import httpx
-from pypdf import PdfReader
+
+try:
+    from pypdf import PdfReader
+except ImportError:  # Optional PDF inspection dependency
+    PdfReader = None  # type: ignore[assignment,misc]
 
 from app import config
 from app.models.knowledge_base import (
@@ -189,6 +193,8 @@ def _validate_content_bytes(
             return None, ["UNEXPECTED_HTML_INSTEAD_OF_PDF"]
         if not raw_bytes[:8].startswith(b"%PDF-"):
             return None, ["INVALID_PDF_HEADER"]
+        if PdfReader is None:
+            return None, ["OPTIONAL_DEPENDENCY_MISSING_PYPDF"]
         try:
             reader = PdfReader(BytesIO(raw_bytes))
             if reader.is_encrypted:

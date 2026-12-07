@@ -1,10 +1,15 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 import shutil
 from typing import List, Optional, Tuple
 
-from tokenizers import Tokenizer
+try:
+    from tokenizers import Tokenizer
+except ImportError:  # Optional RAG/KB dependency
+    Tokenizer = None  # type: ignore[assignment,misc]
 
 from app import config
 from app.models.knowledge_base_processing import TokenizerMetadata
@@ -71,6 +76,8 @@ def provision_tokenizer_assets(
         tcfg = json.load(f)
     max_len = int(tcfg.get("model_max_length") or config.KB_EMBEDDING_MAX_TOKENS)
 
+    if Tokenizer is None:
+        raise TokenizerProvisionError("Optional dependency 'tokenizers' is required for KB tokenization.")
     tok = Tokenizer.from_file(tok_json_path)
     tok.no_truncation()
     tok.no_padding()
@@ -120,6 +127,8 @@ def load_offline_tokenizer(
     if actual_sha != meta.tokenizer_asset_sha256:
         raise TokenizerProvisionError("Tokenizer asset SHA-256 verification failed.")
 
+    if Tokenizer is None:
+        raise TokenizerProvisionError("Optional dependency 'tokenizers' is required for KB tokenization.")
     tok = Tokenizer.from_file(tok_json_path)
     tok.no_truncation()
     tok.no_padding()

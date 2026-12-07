@@ -1,20 +1,31 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
   useAiStatusQuery,
+  useCollisionSummaryQuery,
   useHealthQuery,
+  useKnowledgeStatusQuery,
   useOrbitPositionsQuery,
   useOrbitTrajectoryQuery,
+  useReadinessQuery,
   useSatelliteSummaryQuery,
   useSatellitesQuery,
   useSingleOrbitPositionQuery,
 } from '@/api/queries';
-import { CatalogSidebar } from '@/components/dashboard/CatalogSidebar';
-import { ClockControlsBar } from '@/components/dashboard/ClockControlsBar';
-import { Step7BPlaceholderView } from '@/components/dashboard/Step7BPlaceholderView';
-import { TelemetrySidebar } from '@/components/dashboard/TelemetrySidebar';
+import { AnalyticsView } from '@/components/dashboard/AnalyticsView';
+import { ConjunctionsView } from '@/components/dashboard/ConjunctionsView';
+import { FlightDirectorView } from '@/components/dashboard/FlightDirectorView';
+import { ManeuversView } from '@/components/dashboard/ManeuversView';
+import { OverviewShowcase } from '@/components/dashboard/OverviewShowcase';
+import { ReportsView } from '@/components/dashboard/ReportsView';
 import { CesiumGlobe } from '@/components/globe/CesiumGlobe';
+import { GlobeErrorBoundary } from '@/components/globe/GlobeErrorBoundary';
+import { LandingView } from '@/components/landing/LandingView';
+import { CommandPalette } from '@/components/layout/CommandPalette';
+import { Footer } from '@/components/layout/Footer';
 import { TopNavBar } from '@/components/layout/TopNavBar';
+import { useLowFpsGuard } from '@/components/ui/motion';
 import { frontendEnv } from '@/lib/env';
 import { isValidTimestampMs } from '@/lib/coordinates';
 import { MissionControlProvider, useMissionControl } from '@/state/missionControlContext';
@@ -37,19 +48,35 @@ const queryClient = new QueryClient({
 });
 
 function DashboardShell() {
+  useLowFpsGuard();
   const {
     activeTab,
+    setActiveTab,
     selectedNoradId,
+    secondaryNoradId,
+    selectSatellite,
     clockMode,
+    isPlaying,
+    setIsPlaying,
+    playbackWindow,
+    trajectoryDurationHours,
     syncBackendReferenceTime,
     setPlaybackWindow,
     backendReferenceTimeMs,
+    triggerCameraReset,
+    triggerFlyTo,
+    setLeftPanelOpen,
   } = useMissionControl();
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const healthQ = useHealthQuery();
+  const readinessQ = useReadinessQuery();
   const summaryQ = useSatelliteSummaryQuery();
   const satellitesQ = useSatellitesQuery();
   const aiStatusQ = useAiStatusQuery();
+  const knowledgeStatusQ = useKnowledgeStatusQuery();
+  const collisionSummaryQ = useCollisionSummaryQuery();
 
   const offlineMode = Boolean(summaryQ.data?.offline_mode);
   const positionsAtParam =
@@ -67,9 +94,17 @@ function DashboardShell() {
   const trajectoryQ = useOrbitTrajectoryQuery({
     noradId: selectedNoradId,
     startTime: positionsAtParam,
-    durationHours: frontendEnv.defaultTrajectoryHours,
+    durationHours: trajectoryDurationHours,
     stepSeconds: frontendEnv.defaultTrajectoryStepSeconds,
     enabled: selectedNoradId !== null,
+  });
+
+  const secondaryTrajectoryQ = useOrbitTrajectoryQuery({
+    noradId: secondaryNoradId,
+    startTime: positionsAtParam,
+    durationHours: trajectoryDurationHours,
+    stepSeconds: frontendEnv.defaultTrajectoryStepSeconds,
+    enabled: secondaryNoradId !== null && activeTab === 'earth-orbit',
   });
 
   useEffect(() => {
@@ -97,6 +132,69 @@ function DashboardShell() {
     }
   }, [trajectoryQ.data, selectedNoradId, setPlaybackWindow]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === '/' && !isEditable && activeTab === 'earth-orbit') {
+        e.preventDefault();
+        setLeftPanelOpen(true);
+        document.getElementById('live-workbench')?.scrollIntoView({ behavior: 'smooth' });
+        window.requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
+      if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const hotkeyMap = {
+        '0': 'landing',
+        '1': 'earth-orbit',
+        '2': 'conjunctions',
+        '3': 'maneuvers',
+        '4': 'flight-director',
+        '5': 'reports',
+        '6': 'analytics',
+      } as const;
+      if (e.key in hotkeyMap) {
+        e.preventDefault();
+        setActiveTab(hotkeyMap[e.key as keyof typeof hotkeyMap]);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (e.key === ' ' && activeTab === 'earth-orbit' && clockMode === 'playback' && playbackWindow) {
+        e.preventDefault();
+        setIsPlaying(!isPlaying);
+      } else if ((e.key === 'r' || e.key === 'R') && activeTab === 'earth-orbit') {
+        triggerCameraReset();
+      } else if ((e.key === 'f' || e.key === 'F') && activeTab === 'earth-orbit' && selectedNoradId !== null) {
+        triggerFlyTo();
+      } else if (e.key === 'Escape' && activeTab === 'earth-orbit' && selectedNoradId !== null) {
+        selectSatellite(null);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeTab,
+    setActiveTab,
+    clockMode,
+    isPlaying,
+    playbackWindow,
+    selectedNoradId,
+    selectSatellite,
+    setIsPlaying,
+    setLeftPanelOpen,
+    triggerCameraReset,
+    triggerFlyTo,
+  ]);
+
   const satellites = satellitesQ.data?.satellites ?? [];
   const positions = positionsQ.data?.positions ?? [];
 
@@ -112,6 +210,14 @@ function DashboardShell() {
     return map;
   }, [positions]);
 
+  const combinedWarnings = useMemo(() => {
+    const set = new Set<string>();
+    for (const w of summaryQ.data?.warnings ?? []) set.add(w);
+    for (const w of satellitesQ.data?.warnings ?? []) set.add(w);
+    for (const w of positionsQ.data?.warnings ?? []) set.add(w);
+    return Array.from(set);
+  }, [summaryQ.data?.warnings, satellitesQ.data?.warnings, positionsQ.data?.warnings]);
+
   const selectedRecord = selectedNoradId !== null ? satellitesByNorad.get(selectedNoradId) : undefined;
   const selectedBatchPos = selectedNoradId !== null ? positionsByNorad.get(selectedNoradId) : undefined;
 
@@ -119,61 +225,157 @@ function DashboardShell() {
     positionsQ.data?.data_source_status ?? summaryQ.data?.data_source_status ?? 'unavailable';
   const freshness = positionsQ.data?.cache_status ?? satellitesQ.data?.cache_status ?? 'unknown';
 
-  return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#050914] text-slate-100">
-      <TopNavBar
-        health={healthQ.data}
-        healthError={healthQ.isError}
-        isFetchingHealth={healthQ.isFetching}
-        offlineMode={offlineMode}
-        dataSourceStatus={dataSourceStatus}
-        freshness={freshness}
-        aiStatus={aiStatusQ.data}
-      />
+  const isLanding = activeTab === 'landing';
+  const showSharedEarth = isLanding || activeTab === 'earth-orbit';
 
-      {activeTab === 'overview' ? (
-        <>
-          <main className="flex flex-1 flex-col md:flex-row min-h-0 overflow-hidden">
-            <CatalogSidebar
+  return (
+    <div className="airglow-canvas flex min-h-screen flex-col text-[#0B1220]">
+      {!isLanding ? (
+        <TopNavBar
+          health={healthQ.data}
+          readiness={readinessQ.data}
+          healthError={healthQ.isError}
+          isFetchingHealth={healthQ.isFetching}
+          offlineMode={offlineMode}
+          dataSourceStatus={dataSourceStatus}
+          freshness={freshness}
+          summary={summaryQ.data}
+          aiStatus={aiStatusQ.data}
+          knowledgeStatus={knowledgeStatusQ.data}
+        />
+      ) : null}
+
+      <CommandPalette satellites={satellites} />
+
+      <div className="flex flex-1 flex-col min-w-0">
+        <main className="flex flex-1 flex-col min-w-0">
+          {/* Persistent single CesiumJS Earth shared seamlessly between Landing narrative and Orbital Picture */}
+          {showSharedEarth ? (
+            <div
+              className={
+                isLanding
+                  ? 'fixed inset-0 z-0 pointer-events-none hidden md:flex md:flex-col'
+                  : 'relative flex-1 flex flex-col lg:h-[calc(100dvh-96px)] lg:mx-5 lg:mb-4 lg:rounded-2xl lg:overflow-hidden lg:bg-[#000000] lg:isolate z-0'
+              }
+            >
+              <GlobeErrorBoundary>
+                <CesiumGlobe
+                  viewVariant={isLanding ? 'landing' : 'observatory'}
+                  positions={positions}
+                  trajectory={trajectoryQ.data}
+                  secondaryTrajectory={secondaryTrajectoryQ.data}
+                  className={
+                    isLanding
+                      ? 'h-full w-full'
+                      : 'mx-3 mt-1 rounded-2xl overflow-hidden bg-[#000000] flex-none h-[42dvh] min-h-[300px] lg:flex-1 lg:m-0 lg:h-full'
+                  }
+                />
+              </GlobeErrorBoundary>
+
+              {activeTab === 'earth-orbit' ? (
+                <motion.div
+                  key="earth-orbit-panels"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.28 }}
+                  className="relative z-10 flex flex-1 flex-col lg:absolute lg:inset-0 lg:pointer-events-none"
+                >
+                  <OverviewShowcase
+                    renderGlobe={false}
+                    summary={summaryQ.data}
+                    satellites={satellites}
+                    positions={positions}
+                    positionsByNorad={positionsByNorad}
+                    selectedLimitCount={positionsQ.data?.selected_count ?? 0}
+                    totalAvailableForPropagation={positionsQ.data?.total_available ?? summaryQ.data?.total_tracked ?? 0}
+                    successfulPropagationCount={positionsQ.data?.successful_count ?? 0}
+                    failedPropagationCount={positionsQ.data?.failed_count ?? 0}
+                    warnings={combinedWarnings}
+                    searchInputRef={searchInputRef}
+                    satellitesLoading={satellitesQ.isLoading}
+                    satellitesError={satellitesQ.isError}
+                    selectedRecord={selectedRecord}
+                    selectedBatchPos={selectedBatchPos}
+                    singlePosition={singlePosQ.data}
+                    singlePositionError={getErrorMessage(singlePosQ.error)}
+                    trajectory={trajectoryQ.data}
+                    secondaryTrajectory={secondaryTrajectoryQ.data}
+                    trajectoryLoading={trajectoryQ.isLoading}
+                    trajectoryError={getErrorMessage(trajectoryQ.error)}
+                    offlineMode={offlineMode}
+                  />
+                </motion.div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {isLanding ? (
+            <LandingView
+              renderGlobe={false}
               summary={summaryQ.data}
               satellites={satellites}
+              positions={positions}
               positionsByNorad={positionsByNorad}
-              selectedLimitCount={positionsQ.data?.selected_count ?? 0}
-              totalAvailableForPropagation={positionsQ.data?.total_available ?? summaryQ.data?.total_tracked ?? 0}
-              successfulPropagationCount={positionsQ.data?.successful_count ?? 0}
-              failedPropagationCount={positionsQ.data?.failed_count ?? 0}
-              isLoading={satellitesQ.isLoading}
-              hasError={satellitesQ.isError}
+              offlineMode={offlineMode}
             />
+          ) : activeTab !== 'earth-orbit' ? (
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                className="flex flex-1 flex-col"
+              >
+                {activeTab === 'conjunctions' ? (
+                  <ConjunctionsView satellites={satellites} />
+                ) : activeTab === 'maneuvers' ? (
+                  <ManeuversView />
+                ) : activeTab === 'flight-director' ? (
+                  <FlightDirectorView
+                    aiStatus={aiStatusQ.data}
+                    knowledgeStatus={knowledgeStatusQ.data}
+                    readiness={readinessQ.data}
+                    collisionSummary={collisionSummaryQ.data}
+                    selectedRecord={selectedRecord}
+                    selectedPosition={singlePosQ.data ?? selectedBatchPos}
+                    trajectory={trajectoryQ.data}
+                    positions={positions}
+                    warnings={combinedWarnings}
+                  />
+                ) : activeTab === 'reports' ? (
+                  <ReportsView summary={summaryQ.data} />
+                ) : (
+                  <AnalyticsView
+                    summary={summaryQ.data}
+                    satellites={satellites}
+                    positions={positions}
+                    positionsByNorad={positionsByNorad}
+                  />
+                )}
+              </motion.div>
+            </AnimatePresence>
+          ) : null}
+        </main>
 
-            <CesiumGlobe positions={positions} trajectory={trajectoryQ.data} />
-
-            <TelemetrySidebar
-              selectedRecord={selectedRecord}
-              batchPosition={selectedBatchPos}
-              singlePosition={singlePosQ.data}
-              singlePositionError={getErrorMessage(singlePosQ.error)}
-              trajectory={trajectoryQ.data}
-              trajectoryLoading={trajectoryQ.isLoading}
-              trajectoryError={getErrorMessage(trajectoryQ.error)}
-            />
-          </main>
-          <ClockControlsBar offlineMode={offlineMode} />
-        </>
-      ) : (
-        <Step7BPlaceholderView tab={activeTab} />
-      )}
+        {!isLanding && activeTab !== 'earth-orbit' ? (
+          <Footer version={healthQ.data?.version ?? readinessQ.data?.version} />
+        ) : null}
+      </div>
     </div>
   );
 }
 
 export function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <MissionControlProvider>
-        <DashboardShell />
-      </MissionControlProvider>
-    </QueryClientProvider>
+    <MotionConfig reducedMotion="user">
+      <QueryClientProvider client={queryClient}>
+        <MissionControlProvider>
+          <DashboardShell />
+        </MissionControlProvider>
+      </QueryClientProvider>
+    </MotionConfig>
   );
 }
 

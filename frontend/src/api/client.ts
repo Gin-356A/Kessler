@@ -3,9 +3,12 @@ import { frontendEnv } from '@/lib/env';
 export class KesslerApiError extends Error {
   readonly status: number;
   readonly detail: string;
+  readonly retryAfterSeconds: number | null;
   readonly isNetworkError: boolean;
   readonly isRateLimited: boolean;
   readonly isValidationError: boolean;
+  readonly isConflict: boolean;
+  readonly isGone: boolean;
   readonly isServiceUnavailable: boolean;
   readonly isMalformedResponse: boolean;
 
@@ -13,6 +16,7 @@ export class KesslerApiError extends Error {
     message: string;
     status?: number;
     detail?: string;
+    retryAfterSeconds?: number | null;
     isNetworkError?: boolean;
     isMalformedResponse?: boolean;
   }) {
@@ -20,9 +24,12 @@ export class KesslerApiError extends Error {
     this.name = 'KesslerApiError';
     this.status = params.status ?? 0;
     this.detail = params.detail ?? params.message;
+    this.retryAfterSeconds = params.retryAfterSeconds ?? null;
     this.isNetworkError = Boolean(params.isNetworkError);
     this.isRateLimited = this.status === 429;
     this.isValidationError = this.status === 422;
+    this.isConflict = this.status === 409;
+    this.isGone = this.status === 410;
     this.isServiceUnavailable = this.status === 503;
     this.isMalformedResponse = Boolean(params.isMalformedResponse);
   }
@@ -33,6 +40,15 @@ function extractErrorDetail(payload: unknown, fallback: string): string {
   if (payload && typeof payload === 'object') {
     const rec = payload as Record<string, unknown>;
     if (typeof rec.detail === 'string') return rec.detail;
+    if (Array.isArray(rec.detail)) {
+      const first = rec.detail[0];
+      if (first && typeof first === 'object' && 'msg' in first) {
+        const loc = Array.isArray((first as { loc?: unknown }).loc)
+          ? (first as { loc: unknown[] }).loc.join('.')
+          : '';
+        return `${loc ? `${loc}: ` : ''}${String((first as { msg: unknown }).msg)}`;
+      }
+    }
     if (rec.detail && typeof rec.detail === 'object') {
       const d = rec.detail as Record<string, unknown>;
       if (typeof d.message === 'string') return d.message;
@@ -45,11 +61,14 @@ function extractErrorDetail(payload: unknown, fallback: string): string {
 export async function apiFetchJson<T>(
   path: string,
   options: {
+    method?: 'GET' | 'POST' | 'DELETE';
+    body?: unknown;
     signal?: AbortSignal;
     timeoutMs?: number;
     validate?: (data: unknown) => data is T;
   } = {},
 ): Promise<T> {
+  const method = options.method ?? 'GET';
   const timeoutMs = options.timeoutMs ?? 15000;
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), timeoutMs);
@@ -64,10 +83,18 @@ export async function apiFetchJson<T>(
   }
 
   const url = `${frontendEnv.apiBaseUrl}${path}`;
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  let serializedBody: string | undefined;
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    serializedBody = JSON.stringify(options.body);
+  }
+
   try {
     const res = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+      method,
+      headers,
+      ...(serializedBody !== undefined ? { body: serializedBody } : {}),
       signal: controller.signal,
     });
 
@@ -86,11 +113,14 @@ export async function apiFetchJson<T>(
     }
 
     if (!res.ok) {
+      const retryRaw = res.headers.get('Retry-After');
+      const retryParsed = retryRaw ? Number.parseInt(retryRaw, 10) : NaN;
       const detail = extractErrorDetail(parsed, `HTTP ${res.status} from ${path}`);
       throw new KesslerApiError({
         message: detail,
         status: res.status,
         detail,
+        retryAfterSeconds: Number.isFinite(retryParsed) ? retryParsed : null,
       });
     }
 

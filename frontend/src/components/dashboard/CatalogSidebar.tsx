@@ -1,9 +1,12 @@
-import { useMemo } from 'react';
-import { ChevronLeft, ChevronRight, Eye, EyeOff, Search, X } from 'lucide-react';
-import { Badge, Button, Input } from '@/components/ui/primitives';
+import React, { useMemo, useState } from 'react';
+import { AlertCircle, ArrowUpDown, Search, X } from 'lucide-react';
+import { Badge, Button, Input, Select } from '@/components/ui/primitives';
+import { formatCategoryLabel } from '@/lib/coordinates';
 import { cn } from '@/lib/utils';
 import { useMissionControl } from '@/state/missionControlContext';
 import type { OrbitalPosition, SatelliteCategory, SatelliteRecord, SatelliteSummaryResponse } from '@/types/api';
+
+type CatalogSortMode = 'category' | 'name' | 'norad' | 'altitude_desc' | 'altitude_asc';
 
 interface CatalogSidebarProps {
   summary: SatelliteSummaryResponse | undefined;
@@ -13,237 +16,279 @@ interface CatalogSidebarProps {
   totalAvailableForPropagation: number;
   successfulPropagationCount: number;
   failedPropagationCount: number;
+  warnings?: readonly string[];
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
   isLoading: boolean;
   hasError: boolean;
+  widthPx?: number;
+  onWidthChange?: (next: number) => void;
+  mobileSheetOpen?: boolean;
+  onCloseMobileSheet?: () => void;
 }
 
-const CATEGORY_META: Array<{
-  key: SatelliteCategory;
-  label: string;
-  dotClass: string;
-  badgeTone: 'cyan' | 'blue' | 'amber';
-}> = [
-  { key: 'iss', label: 'ISS', dotClass: 'bg-cyan-400', badgeTone: 'cyan' },
-  { key: 'starlink', label: 'Starlink', dotClass: 'bg-blue-400', badgeTone: 'blue' },
-  { key: 'debris', label: 'Debris', dotClass: 'bg-amber-400', badgeTone: 'amber' },
-];
+const CATEGORY_ORDER: Record<SatelliteCategory, number> = {
+  iss: 0,
+  starlink: 1,
+  debris: 2,
+};
+
+const CATEGORY_GLYPH: Record<SatelliteCategory, { glyph: string; glyphClass: string }> = {
+  iss: { glyph: '○', glyphClass: 'text-[#946200]' },
+  starlink: { glyph: '△', glyphClass: 'text-[#2F4BC0]' },
+  debris: { glyph: '×', glyphClass: 'text-[#C2410C]' },
+};
 
 export function CatalogSidebar({
   summary,
   satellites,
   positionsByNorad,
-  selectedLimitCount,
-  totalAvailableForPropagation,
   successfulPropagationCount,
   failedPropagationCount,
+  warnings = [],
+  searchInputRef,
   isLoading,
   hasError,
+  widthPx = 312,
+  onWidthChange,
+  mobileSheetOpen = false,
+  onCloseMobileSheet,
 }: CatalogSidebarProps) {
   const {
     leftPanelOpen,
     setLeftPanelOpen,
     selectedNoradId,
+    secondaryNoradId,
     selectSatellite,
     searchQuery,
     setSearchQuery,
     categoryVisibility,
-    toggleCategory,
   } = useMissionControl();
+
+  const [sortMode, setSortMode] = useState<CatalogSortMode>('category');
 
   const filteredSatellites = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return satellites.filter((sat) => {
+    const list = satellites.filter((sat) => {
       if (!categoryVisibility[sat.category]) return false;
       if (!q) return true;
       return sat.object_name.toLowerCase().includes(q) || String(sat.norad_cat_id).includes(q);
     });
-  }, [satellites, categoryVisibility, searchQuery]);
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (sortMode === 'name') return a.object_name.localeCompare(b.object_name);
+      if (sortMode === 'norad') return a.norad_cat_id - b.norad_cat_id;
+      if (sortMode === 'altitude_desc' || sortMode === 'altitude_asc') {
+        const altA = positionsByNorad.get(a.norad_cat_id)?.geographic.altitude_km ?? -1;
+        const altB = positionsByNorad.get(b.norad_cat_id)?.geographic.altitude_km ?? -1;
+        return sortMode === 'altitude_desc' ? altB - altA : altA - altB;
+      }
+      const catDiff = CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category];
+      if (catDiff !== 0) return catDiff;
+      return a.norad_cat_id - b.norad_cat_id;
+    });
+    return sorted;
+  }, [satellites, categoryVisibility, searchQuery, sortMode, positionsByNorad]);
 
   const invalidSkyfieldCount = useMemo(
     () => satellites.reduce((acc, s) => (s.skyfield_valid ? acc : acc + 1), 0),
     [satellites],
   );
 
-  if (!leftPanelOpen) {
-    return (
-      <aside className="flex flex-col items-center border-r border-slate-800/90 bg-[#070d1d] py-2 px-1">
-        <Button
-          size="icon"
-          variant="ghost"
-          onClick={() => setLeftPanelOpen(true)}
-          aria-label="Open catalog panel"
-          title="Open catalog panel"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </Button>
-      </aside>
-    );
+  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onWidthChange) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = widthPx;
+    const onMove = (ev: PointerEvent) => {
+      const clamped = Math.min(440, Math.max(280, startW + (ev.clientX - startX)));
+      onWidthChange(clamped);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  if (!leftPanelOpen && !mobileSheetOpen) {
+    return null;
   }
 
   return (
     <aside
-      aria-label="Catalog and Filters"
-      className="flex w-full md:w-72 lg:w-80 shrink-0 flex-col border-b md:border-b-0 md:border-r border-slate-800/90 bg-[#070d1d] min-h-0 max-h-72 md:max-h-none"
+      aria-label="Tracked objects catalog"
+      style={typeof window !== 'undefined' && window.innerWidth >= 1024 ? { width: `${widthPx}px` } : undefined}
+      className={cn(
+        'glass-panel-dense pointer-events-auto shrink-0 flex-col rounded-2xl z-30 min-h-0 overflow-hidden transition-transform duration-200',
+        mobileSheetOpen
+          ? 'fixed inset-x-3 bottom-16 max-h-[68vh] flex lg:hidden'
+          : 'hidden lg:flex lg:absolute lg:top-20 lg:left-4 lg:h-[min(560px,calc(100dvh-184px))] lg:z-20',
+      )}
     >
-      <div className="flex items-center justify-between border-b border-slate-800/80 px-3 py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-[#0B1220]/12 px-4 py-3">
         <div>
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">Catalog</h2>
-          <p className="text-[10px] text-slate-400">Authoritative tracked objects</p>
+          <h2 className="text-lg font-semibold text-[#0B1220]">Objects</h2>
+          <p className="text-sm text-[#3B4558] tabular-nums">
+            {summary ? `${summary.total_tracked} tracked` : 'Loading'} / {successfulPropagationCount} on globe
+          </p>
         </div>
         <Button
-          size="icon"
+          size="sm"
           variant="ghost"
-          onClick={() => setLeftPanelOpen(false)}
-          aria-label="Collapse catalog panel"
-          title="Collapse catalog panel"
+          onClick={() => (onCloseMobileSheet && mobileSheetOpen ? onCloseMobileSheet() : setLeftPanelOpen(false))}
+          aria-label="Close objects drawer"
+          className="px-3"
         >
-          <ChevronLeft className="h-4 w-4" />
+          <X className="h-4 w-4" aria-hidden="true" />
+          <span>Close</span>
         </Button>
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5 border-b border-slate-800/80 p-2.5 text-[11px] tabular-nums">
-        <div className="rounded border border-slate-800 bg-slate-950/70 px-2 py-1.5">
-          <div className="text-[10px] text-slate-400 uppercase">Total Catalog</div>
-          <div className="font-mono text-sm font-semibold text-slate-100">
-            {summary ? summary.total_tracked : '—'}
-          </div>
-        </div>
-        <div className="rounded border border-slate-800 bg-slate-950/70 px-2 py-1.5">
-          <div className="text-[10px] text-slate-400 uppercase">Loaded / Displayed</div>
-          <div className="font-mono text-sm font-semibold text-cyan-300">
-            {satellites.length} / {filteredSatellites.length}
-          </div>
-        </div>
-        <div className="rounded border border-slate-800 bg-slate-950/70 px-2 py-1.5">
-          <div className="text-[10px] text-slate-400 uppercase">Propagated</div>
-          <div className="font-mono text-xs font-medium text-slate-200">
-            {successfulPropagationCount} / {selectedLimitCount || totalAvailableForPropagation}
-          </div>
-        </div>
-        <div className="rounded border border-slate-800 bg-slate-950/70 px-2 py-1.5">
-          <div className="text-[10px] text-slate-400 uppercase">Invalid / Failed</div>
-          <div
-            className={cn(
-              'font-mono text-xs font-medium',
-              failedPropagationCount + invalidSkyfieldCount > 0 ? 'text-amber-300' : 'text-slate-300',
-            )}
-          >
-            {invalidSkyfieldCount} inv / {failedPropagationCount} fail
-          </div>
-        </div>
-      </div>
-
-      {summary && totalAvailableForPropagation > selectedLimitCount && selectedLimitCount > 0 ? (
-        <div className="border-b border-amber-500/30 bg-amber-950/25 px-3 py-1.5 text-[10px] text-amber-200">
-          Propagation capped at {selectedLimitCount} of {totalAvailableForPropagation} objects per backend limit.
+      {warnings.length > 0 ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 border-b border-[#946200]/25 bg-[#FEF7E6] px-4 py-2.5 text-sm text-[#946200]"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="line-clamp-2">{warnings[0]}</span>
         </div>
       ) : null}
 
-      <div className="space-y-2 border-b border-slate-800/80 p-2.5">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-          Category Legend &amp; Visibility
-        </div>
-        <div className="flex flex-col gap-1">
-          {CATEGORY_META.map((cat) => {
-            const visible = categoryVisibility[cat.key];
-            const count =
-              cat.key === 'iss'
-                ? summary?.iss_count
-                : cat.key === 'starlink'
-                  ? summary?.starlink_count
-                  : summary?.debris_count;
-            return (
+      <div className="space-y-3 border-b border-[#0B1220]/12 px-4 py-3.5">
+        <div role="search" aria-label="Tracked object filter" className="space-y-2.5">
+          <div className="relative">
+            <label htmlFor="catalog-search" className="visually-hidden">
+              Search satellites by name or NORAD ID
+            </label>
+            <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-[#3B4558]" aria-hidden="true" />
+            <Input
+              id="catalog-search"
+              ref={searchInputRef}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search name or NORAD..."
+              className="pl-10 pr-16"
+            />
+            {searchQuery ? (
               <button
-                key={cat.key}
                 type="button"
-                onClick={() => toggleCategory(cat.key)}
-                aria-pressed={visible}
-                className={cn(
-                  'flex items-center justify-between gap-2 rounded border px-2.5 py-1 text-[11px] transition-colors cursor-pointer',
-                  visible
-                    ? 'border-slate-700 bg-slate-900/90 text-slate-100'
-                    : 'border-slate-800/70 bg-slate-950/60 text-slate-500',
-                )}
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="inline-flex items-center gap-1 absolute right-3 top-3 text-sm font-medium text-[#3B4558] hover:text-[#0B1220] cursor-pointer"
               >
-                <span className="flex items-center gap-2">
-                  <span className={cn('h-2 w-2 rounded-full shrink-0', visible ? cat.dotClass : 'bg-slate-600')} />
-                  <span>{cat.label}</span>
-                </span>
-                <span className="flex items-center gap-1.5 tabular-nums text-[10px]">
-                  <span className="font-mono text-slate-300">{count ?? '—'}</span>
-                  {visible ? <Eye className="h-3 w-3 text-slate-400" /> : <EyeOff className="h-3 w-3" />}
-                </span>
+                <X className="h-4 w-4" aria-hidden="true" />
+                <span>Clear</span>
               </button>
-            );
-          })}
+            ) : (
+              <span className="pointer-events-none absolute right-3.5 top-3 text-sm text-[#3B4558]">/</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <ArrowUpDown className="h-4 w-4 shrink-0 text-[#3B4558]" aria-hidden="true" />
+            <label htmlFor="catalog-sort" className="visually-hidden">
+              Sort catalog objects
+            </label>
+            <Select
+              id="catalog-sort"
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as CatalogSortMode)}
+              className="w-full"
+            >
+              <option value="category">Sort: Category and NORAD</option>
+              <option value="name">Sort: Name (A–Z)</option>
+              <option value="norad">Sort: NORAD ID</option>
+              <option value="altitude_desc">Sort: Altitude (High to low)</option>
+              <option value="altitude_asc">Sort: Altitude (Low to high)</option>
+            </Select>
+          </div>
         </div>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-          <Input
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search name or NORAD ID..."
-            aria-label="Search satellites by name or NORAD ID"
-            className="pl-8 pr-7"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear search"
-              className="absolute right-2 top-2 text-slate-400 hover:text-slate-200 cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+        <div className="flex items-center justify-between text-sm text-[#3B4558] tabular-nums">
+          <span>Showing {filteredSatellites.length} objects</span>
+          {failedPropagationCount + invalidSkyfieldCount > 0 ? (
+            <span className="font-medium text-[#946200]">{failedPropagationCount + invalidSkyfieldCount} skipped</span>
           ) : null}
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto min-h-0 divide-y divide-slate-800/60">
+      <div
+        className="scrollable-region flex-1 overflow-y-auto min-h-0 divide-y divide-[#0B1220]/10"
+        role="region"
+        aria-label="Tracked objects list"
+        tabIndex={0}
+      >
         {isLoading && satellites.length === 0 ? (
-          <div className="p-4 text-xs text-slate-400">Loading catalog from backend...</div>
+          <div className="p-5 text-base text-[#3B4558]">Loading orbital catalog...</div>
         ) : hasError && satellites.length === 0 ? (
-          <div className="p-4 text-xs text-red-300">
-            Catalog unavailable. Check backend connectivity.
-          </div>
+          <div className="p-5 text-base text-[#C81E4B]">Catalog unavailable. Check backend connection and reload.</div>
         ) : filteredSatellites.length === 0 ? (
-          <div className="p-4 text-xs text-slate-400">No objects match current category and search filters.</div>
+          <div className="p-5 text-base text-[#3B4558]">No objects match. Adjust search or enable categories inside View.</div>
         ) : (
           filteredSatellites.map((sat) => {
             const isSelected = sat.norad_cat_id === selectedNoradId;
+            const isSecondary = sat.norad_cat_id === secondaryNoradId;
             const pos = positionsByNorad.get(sat.norad_cat_id);
-            const meta = CATEGORY_META.find((c) => c.key === sat.category);
+            const meta = CATEGORY_GLYPH[sat.category];
             return (
               <button
                 key={sat.norad_cat_id}
                 type="button"
-                onClick={() => selectSatellite(sat.norad_cat_id)}
+                aria-pressed={isSelected}
+                onClick={() => {
+                  selectSatellite(sat.norad_cat_id);
+                  if (mobileSheetOpen && onCloseMobileSheet) onCloseMobileSheet();
+                }}
                 className={cn(
-                  'w-full text-left px-3 py-2 transition-colors flex items-center justify-between gap-2 cursor-pointer',
+                  'catalog-row min-h-14 w-full text-left px-4 py-3 flex items-center justify-between gap-3 cursor-pointer border-l-4 transition-colors',
                   isSelected
-                    ? 'bg-cyan-950/60 border-l-2 border-l-cyan-400'
-                    : 'hover:bg-slate-900/70 border-l-2 border-l-transparent',
+                    ? 'bg-[#FFFFFF] border-l-[#0B1220]'
+                    : isSecondary
+                      ? 'bg-[#FFF1F4] border-l-[#C81E4B]'
+                      : 'hover:bg-[#FFFFFF]/70 border-l-transparent',
                 )}
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-xs font-medium text-slate-100">{sat.object_name}</span>
-                    {!sat.skyfield_valid ? (
-                      <Badge tone="amber">Invalid OMM</Badge>
-                    ) : null}
+                  <div className="flex items-center gap-2">
+                    <span className={cn('text-base leading-none shrink-0 font-bold', meta.glyphClass)} aria-hidden="true">
+                      {meta.glyph}
+                    </span>
+                    <span className={cn('truncate text-base text-[#0B1220]', isSelected ? 'font-semibold' : 'font-medium')}>
+                      {sat.object_name}
+                    </span>
+                    {!sat.skyfield_valid ? <Badge tone="amber">Invalid</Badge> : null}
+                    {isSecondary ? <Badge tone="rose">Partner</Badge> : null}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-2 text-[10px] text-slate-400 tabular-nums font-mono">
+                  <div className="mt-1 pl-5 flex items-center gap-4 text-sm text-[#3B4558] tabular-nums">
                     <span>NORAD {sat.norad_cat_id}</span>
-                    {pos ? <span>{pos.geographic.altitude_km.toFixed(1)} km</span> : <span>No pos</span>}
+                    {pos ? <span>{pos.geographic.altitude_km.toFixed(1)} km</span> : null}
                   </div>
                 </div>
-                <Badge tone={meta?.badgeTone ?? 'neutral'}>{sat.category}</Badge>
+                <span className="text-sm font-medium text-[#3B4558] shrink-0">{formatCategoryLabel(sat.category)}</span>
               </button>
             );
           })
         )}
       </div>
+
+      {onWidthChange ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize objects panel"
+          aria-valuenow={widthPx}
+          aria-valuemin={280}
+          aria-valuemax={440}
+          tabIndex={0}
+          onPointerDown={startResize}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight') onWidthChange(Math.min(440, widthPx + 16));
+            if (e.key === 'ArrowLeft') onWidthChange(Math.max(280, widthPx - 16));
+          }}
+          className="hidden lg:block absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[#0B1220]/25 transition-colors"
+        />
+      ) : null}
     </aside>
   );
 }

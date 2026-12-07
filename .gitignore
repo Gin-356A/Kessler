@@ -57,7 +57,18 @@ backend/knowledge_base/eval_reports/
 *.partial.json
 *.tmp
 
+# Backend generated diagnostics and temporary verification logs
+backend/scenario*_output.txt
+backend/scenario*_diag.json
+backend/gen_*_output.txt
+backend/gen_*_diag.json
+backend/instruct_output.txt
+backend/instruct_diag.json
+backend/phase6_diag/
+backend/phase6_diag_targeted/
+
 # Frontend
 frontend/node_modules/
 frontend/dist/
 frontend/.env.local
+frontend/*.tsbuildinfo
