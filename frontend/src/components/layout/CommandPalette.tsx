@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Command, Compass, Copy, Layers, Search } from 'lucide-react';
 import { Badge, Button, Input } from '@/components/ui/primitives';
 import { formatCategoryLabel } from '@/lib/coordinates';
+import { closeModalDialog, isDialogBackdropClick, openModalDialog } from '@/lib/dialog';
 import { type DashboardTab, useMissionControl } from '@/state/missionControlContext';
 import type { SatelliteRecord } from '@/types/api';
 
@@ -42,16 +43,10 @@ export function CommandPalette({ satellites = [] }: { satellites?: readonly Sate
     const dialog = dialogRef.current;
     if (!dialog) return;
     if (commandPaletteOpen) {
-      if (typeof dialog.showModal === 'function') {
-        if (!dialog.open) dialog.showModal();
-      } else {
-        dialog.setAttribute('open', '');
-      }
+      openModalDialog(dialog);
       window.requestAnimationFrame(() => inputRef.current?.focus());
-    } else if (typeof dialog.close === 'function') {
-      if (dialog.open) dialog.close();
     } else {
-      dialog.removeAttribute('open');
+      closeModalDialog(dialog);
     }
   }, [commandPaletteOpen]);
 
@@ -103,12 +98,13 @@ export function CommandPalette({ satellites = [] }: { satellites?: readonly Sate
   return (
     <dialog
       ref={dialogRef}
+      closedby="any"
       onClick={(e) => {
-        if (e.target === dialogRef.current) setCommandPaletteOpen(false);
+        if (isDialogBackdropClick(dialogRef.current, e)) setCommandPaletteOpen(false);
       }}
       onClose={() => setCommandPaletteOpen(false)}
       aria-labelledby="command-palette-title"
-      className="glass-popover m-auto mt-16 w-[min(680px,calc(100%-24px))] rounded-2xl p-0 text-[#0B1220] backdrop:bg-[#0B1220]/30"
+      className="glass-popover pointer-events-auto m-auto mt-16 w-[min(680px,calc(100%-24px))] rounded-2xl p-0 text-[#0B1220] backdrop:bg-[#0B1220]/30"
     >
       {commandPaletteOpen ? (
         <div className="divide-y divide-[#0B1220]/12">

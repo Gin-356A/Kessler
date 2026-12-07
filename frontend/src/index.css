@@ -275,56 +275,6 @@
   background-color: var(--glass-active-fallback);
 }
 
-/* Landing Video Overlay Glass & Solid Pill Material */
-.landing-glass-control {
-  background-color: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  color: #ffffff;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  transition:
-    background-color 120ms var(--ease-standard),
-    transform 120ms var(--ease-standard),
-    opacity 120ms var(--ease-standard);
-}
-
-.landing-glass-control:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.22);
-}
-
-.landing-solid-control {
-  transition:
-    background-color 120ms var(--ease-standard),
-    transform 120ms var(--ease-standard),
-    opacity 120ms var(--ease-standard);
-}
-
-.landing-glass-control:active:not(:disabled),
-.landing-solid-control:active:not(:disabled) {
-  transform: scale(0.98);
-}
-
-.landing-glass-control:focus-visible,
-.landing-solid-control:focus-visible {
-  outline: 3px solid #ffffff;
-  outline-offset: 2px;
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.85);
-}
-
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .landing-glass-control {
-    background-color: rgba(11, 18, 32, 0.78);
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .landing-glass-control {
-    background-color: rgba(11, 18, 32, 0.78);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .glass-control-item {
     transition:
@@ -332,11 +282,19 @@
       background-color 120ms linear !important;
   }
 
-  .glass-control-item:active:not(:disabled),
-  .landing-glass-control:active:not(:disabled),
-  .landing-solid-control:active:not(:disabled) {
+  .glass-control-item:active:not(:disabled) {
     transform: none !important;
   }
+}
+
+/* Prevent background page scrolling while a modal <dialog> is open */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .kessler-paper {

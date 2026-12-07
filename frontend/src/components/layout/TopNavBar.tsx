@@ -23,6 +23,7 @@ import { MOTION_EASE } from '@/components/ui/motion';
 import { Badge, Button } from '@/components/ui/primitives';
 import { DAYLIGHT } from '@/lib/airglow';
 import { formatUtcTimestamp } from '@/lib/coordinates';
+import { closeModalDialog, isDialogBackdropClick, openModalDialog } from '@/lib/dialog';
 import { frontendEnv } from '@/lib/env';
 import { cn } from '@/lib/utils';
 import { type DashboardTab, useMissionControl } from '@/state/missionControlContext';
@@ -170,9 +171,19 @@ export function TopNavBar({
       ? 'Syncing'
       : 'Offline';
 
+  const openHelpDialog = () => {
+    setMoreOpen(false);
+    openModalDialog(helpDialogRef.current);
+  };
+
+  const closeHelpDialog = () => {
+    closeModalDialog(helpDialogRef.current);
+  };
+
   const apiDocsHref = `${frontendEnv.apiBaseUrl || 'http://127.0.0.1:8000'}/docs`;
 
   return (
+    <>
     <header className="no-print sticky top-0 z-40 px-3 sm:px-5 pt-2.5 pb-1 pointer-events-none">
       <a
         href="#main-workspace"
@@ -418,10 +429,7 @@ export function TopNavBar({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        helpDialogRef.current?.showModal();
-                      }}
+                      onClick={openHelpDialog}
                       className="min-h-12 flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-base text-[#0B1220] hover:bg-[#FFFFFF] cursor-pointer transition-colors"
                     >
                       <HelpCircle className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
@@ -569,7 +577,7 @@ export function TopNavBar({
               <Button size="sm" variant="default" className="flex-1" onClick={() => void handleShareView()}>
                 {copiedLink ? 'Copied link' : 'Share view link'}
               </Button>
-              <Button size="sm" variant="default" className="flex-1" onClick={() => helpDialogRef.current?.showModal()}>
+              <Button size="sm" variant="default" className="flex-1" onClick={openHelpDialog}>
                 Keyboard shortcuts
               </Button>
             </div>
@@ -596,54 +604,67 @@ export function TopNavBar({
           </motion.nav>
         ) : null}
       </AnimatePresence>
-
-      <dialog
-        ref={helpDialogRef}
-        onClick={(e) => {
-          if (e.target === helpDialogRef.current) helpDialogRef.current.close();
-        }}
-        aria-labelledby="shortcuts-dialog-title"
-        className="glass-popover m-auto max-w-md rounded-2xl p-6 text-[#0B1220] backdrop:bg-[#0B1220]/30"
-      >
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2 border-b border-[#0B1220]/12 pb-3">
-            <h1 id="shortcuts-dialog-title" className="font-display text-lg font-semibold text-[#0B1220]">
-              Keyboard shortcuts
-            </h1>
-            <form method="dialog">
-              <Button type="submit" size="sm" variant="ghost">
-                Close
-              </Button>
-            </form>
-          </div>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 text-sm items-center">
-            <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center tabular-nums">
-              0 – 6
-            </dt>
-            <dd className="text-[#3B4558]">Switch between Introduction (0) and pages (1–6)</dd>
-            <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
-              Ctrl K
-            </dt>
-            <dd className="text-[#3B4558]">Find object, switch page, or toggle layers</dd>
-            <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
-              /
-            </dt>
-            <dd className="text-[#3B4558]">Open object browser and focus search</dd>
-            <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
-              Space
-            </dt>
-            <dd className="text-[#3B4558]">Play or pause trajectory playback</dd>
-            <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
-              F / R
-            </dt>
-            <dd className="text-[#3B4558]">Focus selected object / Reset camera orientation</dd>
-            <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
-              Esc
-            </dt>
-            <dd className="text-[#3B4558]">Clear selected object or close menus</dd>
-          </dl>
-        </div>
-      </dialog>
     </header>
+
+    <dialog
+      ref={helpDialogRef}
+      closedby="any"
+      onClick={(e) => {
+        if (isDialogBackdropClick(helpDialogRef.current, e)) closeHelpDialog();
+      }}
+      aria-labelledby="shortcuts-dialog-title"
+      className="glass-popover pointer-events-auto m-auto max-w-md rounded-2xl p-6 text-[#0B1220] backdrop:bg-[#0B1220]/30"
+    >
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-2 border-b border-[#0B1220]/12 pb-3">
+          <h1 id="shortcuts-dialog-title" className="font-display text-lg font-semibold text-[#0B1220]">
+            Keyboard shortcuts
+          </h1>
+          <form
+            method="dialog"
+            onSubmit={(e) => {
+              e.preventDefault();
+              closeHelpDialog();
+            }}
+          >
+            <Button
+              type="submit"
+              size="sm"
+              variant="ghost"
+              onClick={closeHelpDialog}
+            >
+              Close
+            </Button>
+          </form>
+        </div>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-3 text-sm items-center">
+          <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center tabular-nums">
+            0 – 6
+          </dt>
+          <dd className="text-[#3B4558]">Switch between Introduction (0) and pages (1–6)</dd>
+          <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
+            Ctrl K
+          </dt>
+          <dd className="text-[#3B4558]">Find object, switch page, or toggle layers</dd>
+          <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
+            /
+          </dt>
+          <dd className="text-[#3B4558]">Open object browser and focus search</dd>
+          <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
+            Space
+          </dt>
+          <dd className="text-[#3B4558]">Play or pause trajectory playback</dd>
+          <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
+            F / R
+          </dt>
+          <dd className="text-[#3B4558]">Focus selected object / Reset camera orientation</dd>
+          <dt className="rounded border border-[#0B1220]/20 bg-[#FFFFFF] px-2.5 py-1 text-sm font-medium text-[#0B1220] text-center">
+            Esc
+          </dt>
+          <dd className="text-[#3B4558]">Clear selected object or close menus</dd>
+        </dl>
+      </div>
+    </dialog>
+    </>
   );
 }

@@ -703,20 +703,18 @@ describe('Airglow redesign interactive features', () => {
     const videoSource = videoStage?.querySelector('video source');
     expect(videoSource).toHaveAttribute('src', '/media/all_trackable_1080p60.mp4');
     expect(screen.getByText(/Video: NASA's Scientific Visualization Studio/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Skip intro' })).toBeInTheDocument();
+    expect(videoStage?.querySelectorAll('button')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Skip intro' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pause video' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Play video' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Skip video' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Still view/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Jump to scene/i })).not.toBeInTheDocument();
 
-    const pauseBtn = screen.getByRole('button', { name: 'Pause video' });
-    fireEvent.click(pauseBtn);
-    expect(screen.getByRole('button', { name: 'Play video' })).toBeInTheDocument();
     expect(
       screen.getAllByText('Thousands of objects circle the Earth at more than 7 kilometres a second.').length,
-    ).toBeGreaterThanOrEqual(2);
-    expect(
-      screen.getAllByText('Some are satellites. Many are debris.').length,
     ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Some are satellites. Many are debris.')).toBeInTheDocument();
 
     expect(screen.getByText(/Preliminary screening from public data\. Not certified for operations\./i)).toBeInTheDocument();
   });
