@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -37,6 +38,18 @@ from app.services import (
     session_context_service,
 )
 from tests.test_decision_support import _syn_event, _syn_fa, _syn_sat
+
+
+@pytest.fixture(autouse=True)
+def _isolate_phase6d_db(tmp_path, monkeypatch):
+    """Isolate satellite cache DB and disable outbound CelesTrak calls across tests."""
+    db_file = tmp_path / "phase6d_cache.db"
+    monkeypatch.setenv("KESSLER_CACHE_DB_PATH", str(db_file))
+    monkeypatch.setenv("KESSLER_OFFLINE_MODE", "1")
+    monkeypatch.setattr(satellite_service, "KESSLER_OFFLINE_MODE", True)
+    satellite_service.reset_cache(clear_persistent=False)
+    yield
+    satellite_service.reset_cache(clear_persistent=False)
 
 
 def test_hallucination_contradiction_and_ungrounded_norad_validation():

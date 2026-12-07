@@ -3,23 +3,83 @@
 
 @layer base {
   :root {
-    color-scheme: dark;
+    color-scheme: light;
+
+    /* Kessler Daylight Theme Tokens — Single Source of Truth */
+    --kessler-bg: #ffffff;
+    --kessler-surface: #f3f5f9;
+    --kessler-ink: #0b1220;
+    --kessler-secondary: #3b4558;
+    --kessler-primary-action: #0b7a5c;
+
+    /* Three-tier Frosted White Glass Tokens (#F3F5F9 @ 60-80% + dense readable tier) */
+    --glass-nav-bg: rgba(243, 245, 249, 0.78);
+    --glass-panel-bg: rgba(243, 245, 249, 0.74);
+    --glass-panel-dense-bg: rgba(243, 245, 249, 0.92);
+    --glass-popover-bg: rgba(243, 245, 249, 0.96);
+    --glass-edge: rgba(11, 18, 32, 0.14);
+    --glass-highlight: rgba(255, 255, 255, 0.9);
+    --glass-active-bg: rgba(11, 18, 32, 0.08);
+    --glass-active-bg-hover: rgba(11, 18, 32, 0.12);
+    --glass-active-edge: rgba(11, 18, 32, 0.14);
+    --glass-active-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+    --glass-active-highlight-bottom: inset 0 -1px 0 rgba(11, 18, 32, 0.06);
+    --glass-active-shadow: 0 4px 14px rgba(11, 18, 32, 0.10);
+    --glass-active-fallback: #e6e9f0;
+
+    /* Typography — Bundled Offline Local Typefaces */
+    --font-display: "Instrument Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-sans: "Instrument Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+    /* Motion Tokens */
+    --duration-fast: 180ms;
+    --ease-orbit: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   }
 
   html,
   body,
   #root {
-    height: 100%;
+    min-block-size: 100%;
+    max-width: 100%;
+    overflow-x: clip;
     margin: 0;
     padding: 0;
-    background-color: #050914;
-    color: #e2e8f0;
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--kessler-bg);
+    color: var(--kessler-ink);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.55;
+    overflow-wrap: break-word;
+    -webkit-font-smoothing: antialiased;
   }
 
-  :focus-visible {
-    outline: 2px solid #22d3ee;
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+    color: var(--kessler-ink);
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  :where(a:any-link, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--kessler-ink);
     outline-offset: 2px;
+  }
+
+  :where(button, a) {
+    transition:
+      color var(--duration-fast) var(--ease-orbit),
+      background-color var(--duration-fast) var(--ease-orbit),
+      border-color var(--duration-fast) var(--ease-orbit),
+      transform var(--duration-fast) var(--ease-orbit),
+      opacity var(--duration-fast) var(--ease-orbit);
   }
 }
 
@@ -27,17 +87,333 @@
   font-variant-numeric: tabular-nums;
 }
 
-.cesium-viewer-bottom {
-  display: none !important;
+.font-data-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  inline-size: 1px !important;
+  block-size: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Pure White Daylight Orbital Canvas */
+.airglow-canvas {
+  background-color: var(--kessler-bg);
+}
+
+/* Three Frosted White Glass Strengths (never stacked on another blurred surface) */
+.glass-nav {
+  background-color: var(--glass-nav-bg);
+  border: 1px solid var(--glass-edge);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 10px 28px rgba(11, 18, 32, 0.08);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+}
+
+.glass-panel {
+  background-color: var(--glass-panel-bg);
+  border: 1px solid var(--glass-edge);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 8px 24px rgba(11, 18, 32, 0.06);
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+}
+
+.glass-panel-dense {
+  background-color: var(--glass-panel-dense-bg);
+  border: 1px solid var(--glass-edge);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 6px 20px rgba(11, 18, 32, 0.05);
+  backdrop-filter: blur(12px) saturate(120%);
+  -webkit-backdrop-filter: blur(12px) saturate(120%);
+}
+
+.glass-popover {
+  background-color: var(--glass-popover-bg);
+  border: 1px solid rgba(11, 18, 32, 0.18);
+  box-shadow:
+    inset 0 1px 0 var(--glass-highlight),
+    0 18px 40px rgba(11, 18, 32, 0.12);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+}
+
+/* Shared Active Navigation / Segmented Control / Chip Glass Token */
+.glass-active-pill,
+.glass-active-pill-standalone {
+  background-color: var(--glass-active-bg);
+  border: 1px solid var(--glass-active-edge);
+  border-radius: 14px;
+  box-shadow:
+    var(--glass-active-highlight-top),
+    var(--glass-active-highlight-bottom),
+    var(--glass-active-shadow);
+  color: var(--kessler-ink);
+  font-weight: 600;
+}
+
+/* Uniform / already-glass parent bars: tint without stacking blur */
+.glass-active-pill {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Standalone floating active pills directly over live scene content */
+.glass-active-pill-standalone {
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+}
+
+.glass-control-item {
+  border-radius: 14px;
+  min-height: 48px;
+  border: 1px solid transparent;
+  transition:
+    color 180ms var(--ease-standard),
+    background-color 180ms var(--ease-standard),
+    border-color 180ms var(--ease-standard),
+    box-shadow 180ms var(--ease-standard),
+    transform 120ms var(--ease-standard);
+}
+
+.glass-control-item:hover:not(:disabled) {
+  background-color: rgba(11, 18, 32, 0.05);
+  color: var(--kessler-ink);
+}
+
+.glass-control-item:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.glass-control-item[aria-current="page"],
+.glass-control-item[aria-pressed="true"],
+.glass-control-item[data-active="true"] {
+  color: var(--kessler-ink);
+  font-weight: 600;
+}
+
+.glass-control-item.glass-active-pill:hover:not(:disabled),
+.glass-control-item.glass-active-pill-standalone:hover:not(:disabled),
+.glass-control-item:hover:not(:disabled) > .glass-active-pill {
+  background-color: var(--glass-active-bg-hover);
+}
+
+.glass-control-item:focus-visible {
+  outline: 3px solid var(--kessler-ink);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #ffffff;
+}
+
+.glass-control-item.glass-active-pill:focus-visible,
+.glass-control-item.glass-active-pill-standalone:focus-visible {
+  box-shadow:
+    0 0 0 2px #ffffff,
+    var(--glass-active-highlight-top),
+    var(--glass-active-highlight-bottom),
+    var(--glass-active-shadow);
+}
+
+/* Solid fallback for unsupported backdrop-filter, reduced transparency, or low FPS guard */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-nav,
+  .glass-panel,
+  .glass-panel-dense,
+  .glass-popover {
+    background-color: var(--kessler-surface);
+  }
+
+  .glass-active-pill,
+  .glass-active-pill-standalone {
+    background-color: var(--glass-active-fallback);
+    border-color: var(--glass-active-edge);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-nav,
+  .glass-panel,
+  .glass-panel-dense,
+  .glass-popover {
+    background-color: var(--kessler-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .glass-active-pill,
+  .glass-active-pill-standalone {
+    background-color: var(--glass-active-fallback);
+    border-color: var(--glass-active-edge);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+:root[data-low-fps="true"] .glass-nav,
+:root[data-low-fps="true"] .glass-panel,
+:root[data-low-fps="true"] .glass-panel-dense,
+:root[data-low-fps="true"] .glass-popover {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background-color: rgba(243, 245, 249, 0.96);
+}
+
+:root[data-low-fps="true"] .glass-active-pill-standalone {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background-color: var(--glass-active-fallback);
+}
+
+/* Landing Video Overlay Glass & Solid Pill Material */
+.landing-glass-control {
+  background-color: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  transition:
+    background-color 120ms var(--ease-standard),
+    transform 120ms var(--ease-standard),
+    opacity 120ms var(--ease-standard);
+}
+
+.landing-glass-control:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+.landing-solid-control {
+  transition:
+    background-color 120ms var(--ease-standard),
+    transform 120ms var(--ease-standard),
+    opacity 120ms var(--ease-standard);
+}
+
+.landing-glass-control:active:not(:disabled),
+.landing-solid-control:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.landing-glass-control:focus-visible,
+.landing-solid-control:focus-visible {
+  outline: 3px solid #ffffff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.85);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .landing-glass-control {
+    background-color: rgba(11, 18, 32, 0.78);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .landing-glass-control {
+    background-color: rgba(11, 18, 32, 0.78);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  .glass-control-item {
+    transition:
+      opacity 120ms linear,
+      background-color 120ms linear !important;
+  }
+
+  .glass-control-item:active:not(:disabled),
+  .landing-glass-control:active:not(:disabled),
+  .landing-solid-control:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+.kessler-paper {
+  background-color: #ffffff;
+  color: #000000;
+  border: 1px solid #000000;
+}
+
+.kessler-paper *,
+.kessler-paper :where(h1, h2, h3, h4, p, td, th, li, span, div) {
+  color: #000000;
+}
+
+.telemetry-row {
+  transition: background-color 140ms ease-out;
+}
+.telemetry-row:hover {
+  background-color: rgba(11, 18, 32, 0.045);
+}
+
+.scrollable-region {
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.catalog-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+
+@supports not (content-visibility: auto) {
+  .catalog-row {
+    contain: layout style paint;
+  }
+}
+
+.kessler-cesium-credits .cesium-widget-credits {
+  font-size: 13px;
+  color: var(--kessler-secondary);
+  background: rgba(243, 245, 249, 0.85);
+  padding: 2px 6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kessler-cesium-credits .cesium-credit-logoContainer {
+  display: none;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(11, 18, 32, 0.28) var(--kessler-bg);
+}
+
+@media print {
+  body,
+  #root {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .kessler-paper,
+  .kessler-paper * {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border-color: #000000 !important;
+  }
+
+  .kessler-paper {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
   }
 }

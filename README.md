@@ -130,7 +130,7 @@ python -m pytest tests/test_orbits.py -v -m live -s
 - **Step 6 Final Verification Snapshot (Hackathon Closure)**:
   - **Offline regression**: `213` passed initially; remaining `2` passed after removing the database environment override.
   - **Unified runtime verification (`phase6-verify`)**: `30/33`.
-  - **Automated AI evaluation (`eval-run`)**: `17/23` (`overall_passed: false` in preserved `phase6d_eval_report.json` with unmet acceptance targets).
+  - **Automated AI evaluation (`eval-run`)**: `17/23` (`overall_passed: false` in preserved `docs/reports/phase6d_eval_report.json` with unmet acceptance targets).
   - **Grounded LLM explanation success**: `64.29%`.
   - **Deterministic factual correctness**: `100%` across `4` applicable evaluation cases.
   - **Intent & entity resolution**: `100%`.
@@ -139,7 +139,7 @@ python -m pytest tests/test_orbits.py -v -m live -s
   - **Warm AI evaluation latency**: `20.91` seconds.
   - **Database integrity**: Both original database SHA-256 hashes unchanged (`data/kessler_cache.db`: `668f8893080baa657c5f6bb7b80bb2e152e4ea47c3547a92c800ac2cc51ecb02`; `data/kessler_cache_backup.db`: `e44ff2fbcd6b4b213f5d88d367e9f40353c9845def6e6c682a8c281a3f216100`).
 - **Known Limitations (Step 6)**:
-  - **Evaluation-contract mismatch**: Several historical evaluation expectations in `phase6d_eval_report.json` still reflect pre-hybrid expectations and remain preserved as-is alongside unmet acceptance targets.
+  - **Evaluation-contract mismatch**: Several historical evaluation expectations in `docs/reports/phase6d_eval_report.json` still reflect pre-hybrid expectations and remain preserved as-is alongside unmet acceptance targets.
   - **Abstention classification**: Honest insufficient-evidence abstentions (`is_abstention=True`) are tracked separately, but prompt-level abstention vs. partial-explanation boundaries remain heuristic.
   - **Estimated orbital parameters**: `Estimated Perigee Altitude` and `Estimated Apogee Altitude` in satellite context are two-body Keplerian estimates derived from OMM `mean_motion` and `eccentricity` (not osculating ephemeris extrema).
   - **Incomplete LLM explanation reliability & graceful fallback**: Small local `qwen3:4b-instruct` explanations can still fail validation or time out on complex prompts (`64.29%` grounded LLM success; `0%` multi-turn eval accuracy); the backend falls back gracefully to deterministic authority (`PARTIAL_RESULTS` or `DETERMINISTIC_FALLBACK`).

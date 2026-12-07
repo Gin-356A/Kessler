@@ -2,9 +2,12 @@ import { useQuery } from '@tanstack/react-query';
 import { KesslerApiError } from '@/api/client';
 import {
   fetchAiStatus,
+  fetchCollisionSummary,
   fetchHealth,
+  fetchKnowledgeStatus,
   fetchOrbitPositions,
   fetchOrbitTrajectory,
+  fetchReadiness,
   fetchSatelliteSummary,
   fetchSatellites,
   fetchSingleOrbitPosition,
@@ -24,6 +27,9 @@ export const kesslerQueryKeys = {
   trajectory: (noradId: number | null, startTime: string | null, durationHours: number, stepSeconds: number) =>
     ['kessler', 'orbits', 'trajectory', noradId ?? 'none', startTime ?? 'live', durationHours, stepSeconds] as const,
   aiStatus: ['kessler', 'ai', 'status'] as const,
+  knowledgeStatus: ['kessler', 'knowledge', 'status'] as const,
+  readiness: ['kessler', 'readiness'] as const,
+  collisionSummary: ['kessler', 'collisions', 'summary'] as const,
 };
 
 function shouldRetry(failureCount: number, error: unknown): boolean {
@@ -128,5 +134,34 @@ export function useAiStatusQuery() {
     queryFn: ({ signal }) => fetchAiStatus(signal),
     retry: false,
     staleTime: 60000,
+  });
+}
+
+export function useKnowledgeStatusQuery() {
+  return useQuery({
+    queryKey: kesslerQueryKeys.knowledgeStatus,
+    queryFn: ({ signal }) => fetchKnowledgeStatus(signal),
+    retry: false,
+    staleTime: 60000,
+  });
+}
+
+export function useReadinessQuery() {
+  return useQuery({
+    queryKey: kesslerQueryKeys.readiness,
+    queryFn: ({ signal }) => fetchReadiness(signal),
+    retry: false,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
+    staleTime: 15000,
+  });
+}
+
+export function useCollisionSummaryQuery() {
+  return useQuery({
+    queryKey: kesslerQueryKeys.collisionSummary,
+    queryFn: ({ signal }) => fetchCollisionSummary(signal),
+    retry: false,
+    staleTime: 20000,
   });
 }

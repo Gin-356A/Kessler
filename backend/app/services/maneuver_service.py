@@ -189,17 +189,6 @@ def _estimate_initial_steps_and_bytes(
     return est_steps, est_bytes
 
 
-def _estimate_integration_reservation_bytes(duration_seconds: float, max_step_seconds: float) -> int:
-    _, est_bytes = _estimate_initial_steps_and_bytes(
-        duration_seconds,
-        max_step_seconds,
-        config.MANEUVER_MAX_INTEGRATION_STEPS,
-        config.MANEUVER_MAX_SOLVER_EVALS,
-        config.MANEUVER_MAX_INTERNAL_ASSESSMENT_SAMPLES,
-    )
-    return est_bytes
-
-
 def _baseline_cache_total_bytes() -> int:
     return sum(int(v[-1]) for v in _baseline_cache.values())
 

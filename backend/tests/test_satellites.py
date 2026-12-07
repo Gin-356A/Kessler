@@ -732,6 +732,12 @@ class TestPersistentSQLiteCache:
                     assert recs == []
                     assert any("offline mode" in w.lower() for w in warns)
 
+    def test_patch_object_db_path_precedence_over_initial_env(self, tmp_path):
+        isolated_db = tmp_path / "patched_isolated.db"
+        with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(isolated_db)):
+            resolved = satellite_service._get_db_path()
+            assert resolved == isolated_db
+
 
 # ---------------------------------------------------------------------------
 # Live integration tests (skipped by default — run with: pytest -m live)
