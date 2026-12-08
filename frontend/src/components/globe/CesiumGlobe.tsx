@@ -14,11 +14,13 @@ import {
   HorizontalOrigin,
   ImageryLayer,
   JulianDate,
+  Label,
   LabelCollection,
   LabelStyle,
   Material,
   Matrix3,
   Matrix4,
+  Model,
   NearFarScalar,
   PointPrimitive,
   PointPrimitiveCollection,
@@ -35,6 +37,18 @@ import {
 } from 'cesium';
 import { AlertTriangle, X } from 'lucide-react';
 import { DAYLIGHT } from '@/lib/airglow';
+import {
+  createHybridSpacecraftAtlas,
+  getModelSpecForCategory,
+  LOD_MODEL_ENTER_METERS,
+  LOD_MODEL_EXIT_METERS,
+  MAX_SIMULTANEOUS_3D_MODELS,
+  resolveLabelPixelOffset,
+  resolveObjectLodTier,
+  selectEligibleModelIds,
+  type HybridIconKey,
+  type LodRepresentationTier,
+} from '@/lib/hybrid3d';
 import { cn } from '@/lib/utils';
 
 const SPACE_CATEGORY = {
@@ -453,6 +467,38 @@ export function CesiumGlobe({
   const billboardsRef = useRef<BillboardCollection | null>(null);
   const billboardMapRef = useRef<Map<number, Billboard>>(new Map());
   const billboardMetaRef = useRef<Array<{ bb: Billboard; baseAlpha: number }>>([]);
+  const catalogPointsRef = useRef<PointPrimitiveCollection | null>(null);
+  const catalogPointMapRef = useRef<Map<number, PointPrimitive>>(new Map());
+  const catalogPointMetaRef = useRef<Array<{ pt: PointPrimitive; baseColor: Color; baseAlpha: number }>>([]);
+  const hybridIconAtlasRef = useRef<Record<HybridIconKey, string> | null>(null);
+  const modelEntriesRef = useRef<
+    Map<
+      number,
+      {
+        model: Model | null;
+        loading: boolean;
+        ready: boolean;
+        failed: boolean;
+        category: 'iss' | 'starlink';
+        token: number;
+      }
+    >
+  >(new Map());
+  const modelTokenSeqRef = useRef<number>(0);
+  const lodTierMapRef = useRef<Map<number, LodRepresentationTier>>(new Map());
+  const activeLodObjectsRef = useRef<
+    Array<{
+      noradId: number;
+      category: 'iss' | 'starlink' | 'debris';
+      isSelected: boolean;
+      isSecondary: boolean;
+      cart: Cartesian3;
+    }>
+  >([]);
+  const refreshHybridLodRef = useRef<() => void>(() => {});
+  const labelMapRef = useRef<Map<number, Label>>(new Map());
+  const lodRafIdRef = useRef<number>(0);
+  const scratchModelMatrixRef = useRef<Matrix4>(new Matrix4());
   const landingCatalogAlphaRef = useRef<number>(viewVariant === 'landing' ? 0 : 1);
   const landingTargetRef = useRef<number>(landingProgress);
   const landingSmoothedRef = useRef<number>(landingProgress);
@@ -524,6 +570,7 @@ export function CesiumGlobe({
     let viewer: Viewer | null = null;
     let handler: ScreenSpaceEventHandler | null = null;
     let resizeObserver: ResizeObserver | null = null;
+    let onCameraChanged: (() => void) | null = null;
 
     const onContextLost = (ev: Event) => {
       ev.preventDefault();
@@ -606,7 +653,9 @@ export function CesiumGlobe({
         selected: createCategoryMarkerDataUrl('selected'),
         partner: createCategoryMarkerDataUrl('partner'),
       };
+      hybridIconAtlasRef.current = createHybridSpacecraftAtlas();
 
+      const catalogPoints = scene.primitives.add(new PointPrimitiveCollection());
       const billboards = scene.primitives.add(new BillboardCollection());
       const specialPoints = scene.primitives.add(new PointPrimitiveCollection());
       const labels = scene.primitives.add(new LabelCollection());
@@ -616,6 +665,8 @@ export function CesiumGlobe({
       const landingPoints = scene.primitives.add(new PointPrimitiveCollection());
 
       viewerRef.current = viewer;
+      catalogPointsRef.current = catalogPoints;
+      catalogPointMapRef.current.clear();
       billboardsRef.current = billboards;
       specialPointsRef.current = specialPoints;
       labelsRef.current = labels;
@@ -624,6 +675,20 @@ export function CesiumGlobe({
       landingLinesRef.current = landingLines;
       landingPointsRef.current = landingPoints;
       billboardMapRef.current.clear();
+      modelEntriesRef.current.clear();
+      lodTierMapRef.current.clear();
+
+      viewer.camera.percentageChanged = 0.08;
+      onCameraChanged = () => {
+        if (destroyed || !viewer || viewer.isDestroyed() || lodRafIdRef.current !== 0) return;
+        lodRafIdRef.current = window.requestAnimationFrame(() => {
+          lodRafIdRef.current = 0;
+          if (!destroyed && !viewer?.isDestroyed()) {
+            refreshHybridLodRef.current();
+          }
+        });
+      };
+      viewer.camera.changed.addEventListener(onCameraChanged);
 
       viewer.camera.setView({
         destination:
@@ -741,22 +806,42 @@ export function CesiumGlobe({
 
     return () => {
       destroyed = true;
+      modelTokenSeqRef.current += 1;
+      if (lodRafIdRef.current !== 0) {
+        window.cancelAnimationFrame(lodRafIdRef.current);
+        lodRafIdRef.current = 0;
+      }
       resizeObserver?.disconnect();
       if (handler && !handler.isDestroyed()) {
         handler.destroy();
       }
       if (viewer && !viewer.isDestroyed()) {
+        if (onCameraChanged) {
+          viewer.camera.changed.removeEventListener(onCameraChanged);
+        }
         viewer.scene.canvas.removeEventListener('webglcontextlost', onContextLost);
+        for (const entry of modelEntriesRef.current.values()) {
+          if (entry.model && !entry.model.isDestroyed()) {
+            viewer.scene.primitives.remove(entry.model);
+          }
+        }
         viewer.destroy();
       }
       viewerRef.current = null;
       overlayLayerRef.current = null;
       nightLayerRef.current = null;
       gridLayerRef.current = null;
+      catalogPointsRef.current = null;
+      catalogPointMapRef.current.clear();
+      catalogPointMetaRef.current = [];
       billboardsRef.current = null;
       billboardMapRef.current.clear();
       billboardMetaRef.current = [];
       markerAtlasRef.current = null;
+      hybridIconAtlasRef.current = null;
+      modelEntriesRef.current.clear();
+      lodTierMapRef.current.clear();
+      activeLodObjectsRef.current = [];
       specialPointsRef.current = null;
       nadirPointRef.current = null;
       labelsRef.current = null;
@@ -1142,12 +1227,19 @@ export function CesiumGlobe({
       // Moment 3 (0.34 -> 1.00): Real tracked API catalog appears over Daylight globe
       const catalogAlpha = smoothstep(0.32, 0.5, s);
       landingCatalogAlphaRef.current = catalogAlpha;
+      const catPts = catalogPointsRef.current;
+      if (catPts) {
+        catPts.show = catalogAlpha > 0.01;
+      }
       if (billboards) {
         billboards.show = catalogAlpha > 0.01;
-        if (billboards.show && Math.abs(catalogAlpha - lastAppliedCatalogAlpha) > 0.002) {
+        if (catalogAlpha > 0.01 && Math.abs(catalogAlpha - lastAppliedCatalogAlpha) > 0.002) {
           lastAppliedCatalogAlpha = catalogAlpha;
           for (const entry of billboardMetaRef.current) {
             entry.bb.color = Color.fromAlpha(Color.WHITE, entry.baseAlpha * catalogAlpha, scratchColor);
+          }
+          for (const pEntry of catalogPointMetaRef.current) {
+            pEntry.pt.color = Color.fromAlpha(pEntry.baseColor, pEntry.baseAlpha * catalogAlpha, scratchColor);
           }
         }
       }
@@ -1235,22 +1327,38 @@ export function CesiumGlobe({
     wakeLandingLoopRef.current();
   }, [viewVariant, landingProgress]);
 
-  // 5. Category markers + quieted unselected objects + labels + hover data
+  // 5. Hybrid 3-level LOD: Level 1 points (all/debris), Level 2 spacecraft icons (ISS/Starlink), Level 3 GLB models (max 2 selected/tracked)
   useEffect(() => {
     const viewer = viewerRef.current;
+    const catalogPoints = catalogPointsRef.current;
     const billboards = billboardsRef.current;
-    const atlas = markerAtlasRef.current;
+    const hybridAtlas = hybridIconAtlasRef.current;
     const labels = labelsRef.current;
     const specialPoints = specialPointsRef.current;
-    if (!viewer || viewer.isDestroyed() || !billboards || !atlas || !labels || !specialPoints) return;
+    if (!viewer || viewer.isDestroyed() || !catalogPoints || !billboards || !hybridAtlas || !labels || !specialPoints) {
+      return;
+    }
 
+    const ptMap = catalogPointMapRef.current;
     const bbMap = billboardMapRef.current;
-    const nextMeta: Array<{ bb: Billboard; baseAlpha: number }> = [];
+    const modelEntries = modelEntriesRef.current;
+    const tierMap = lodTierMapRef.current;
+    const nextPointMeta: Array<{ pt: PointPrimitive; baseColor: Color; baseAlpha: number }> = [];
+    const nextBbMeta: Array<{ bb: Billboard; baseAlpha: number }> = [];
     const nextPosById = new Map<number, OrbitalPosition>();
     const activeIds = new Set<number>();
+    const activeBbIds = new Set<number>();
+    const activeLodList: Array<{
+      noradId: number;
+      category: 'iss' | 'starlink' | 'debris';
+      isSelected: boolean;
+      isSecondary: boolean;
+      cart: Cartesian3;
+    }> = [];
 
     const landingCatalogAlpha = viewVariant === 'landing' ? landingCatalogAlphaRef.current : 1;
-    billboards.show = landingCatalogAlpha > 0.01;
+    catalogPoints.show = landingCatalogAlpha > 0.01;
+    billboards.show = viewVariant !== 'landing' && landingCatalogAlpha > 0.01;
 
     const playbackOverride = resolveTrajectorySampleForClock(
       trajectory,
@@ -1262,6 +1370,8 @@ export function CesiumGlobe({
     let selectedCartesian: Cartesian3 | null = null;
     let selectedGroundCartesian: Cartesian3 | null = null;
     labels.removeAll();
+    const labelMap = labelMapRef.current;
+    labelMap.clear();
 
     for (const item of positions) {
       nextPosById.set(item.norad_cat_id, item);
@@ -1277,42 +1387,88 @@ export function CesiumGlobe({
 
       const cart = Cartesian3.fromDegrees(pt.longitudeDeg, pt.latitudeDeg, pt.altitudeMeters);
       activeIds.add(item.norad_cat_id);
+      if (item.category !== 'debris' || isSelected || isSecondary) {
+        activeLodList.push({
+          noradId: item.norad_cat_id,
+          category: item.category,
+          isSelected,
+          isSecondary,
+          cart,
+        });
+      }
 
       if (isSelected) {
         selectedCartesian = cart;
         selectedGroundCartesian = Cartesian3.fromDegrees(pt.longitudeDeg, pt.latitudeDeg, 200);
       }
 
-      const image = isSelected
-        ? atlas.selected
+      const baseCss = isSelected
+        ? DAYLIGHT.gold
         : isSecondary
-          ? atlas.partner
-          : atlas[item.category];
-      const scale = isSelected ? 0.78 : isSecondary ? 0.7 : item.category === 'iss' ? 0.64 : 0.34;
-      const baseAlpha = isSelected || isSecondary || item.category === 'iss' ? 1.0 : 0.56;
-      const color = Color.WHITE.withAlpha(baseAlpha * landingCatalogAlpha);
+          ? DAYLIGHT.critical
+          : SPACE_CATEGORY[item.category].color;
+      const baseColor = Color.fromCssColorString(baseCss);
+      const baseAlpha = isSelected || isSecondary || item.category === 'iss' ? 1.0 : 0.72;
+      const ptColor = Color.fromAlpha(baseColor, baseAlpha * landingCatalogAlpha);
+      const pixelSize = isSelected ? 8.0 : isSecondary ? 7.0 : item.category === 'iss' ? 6.5 : 3.6;
 
-      let existing = bbMap.get(item.norad_cat_id);
-      if (!existing) {
-        existing = billboards.add({
+      let existingPt = ptMap.get(item.norad_cat_id);
+      if (!existingPt) {
+        existingPt = catalogPoints.add({
           id: item.norad_cat_id,
           position: cart,
-          image,
-          scale,
-          color,
-          scaleByDistance: new NearFarScalar(600_000, 1.15, 38_000_000, 0.72),
+          color: ptColor,
+          pixelSize,
+          outlineColor: isSelected || isSecondary ? Color.WHITE : Color.TRANSPARENT,
+          outlineWidth: isSelected || isSecondary ? 1.5 : 0,
         });
-        bbMap.set(item.norad_cat_id, existing);
+        ptMap.set(item.norad_cat_id, existingPt);
       } else {
-        existing.position = cart;
-        existing.image = image;
-        existing.scale = scale;
-        existing.color = color;
+        existingPt.position = cart;
+        existingPt.color = ptColor;
+        existingPt.pixelSize = pixelSize;
+        existingPt.outlineColor = isSelected || isSecondary ? Color.WHITE : Color.TRANSPARENT;
+        existingPt.outlineWidth = isSelected || isSecondary ? 1.5 : 0;
       }
-      nextMeta.push({ bb: existing, baseAlpha });
+      nextPointMeta.push({ pt: existingPt, baseColor, baseAlpha });
+
+      // Level 2 billboards: only created for non-debris spacecraft or selected/secondary highlights
+      if (item.category !== 'debris' || isSelected || isSecondary) {
+        activeBbIds.add(item.norad_cat_id);
+        const image = isSelected
+          ? hybridAtlas.selected
+          : isSecondary
+            ? hybridAtlas.partner
+            : item.category === 'iss'
+              ? hybridAtlas.iss
+              : hybridAtlas.starlink;
+        const scale = isSelected ? 0.84 : isSecondary ? 0.78 : item.category === 'iss' ? 0.72 : 0.54;
+        const bbColor = Color.WHITE.withAlpha(baseAlpha * landingCatalogAlpha);
+
+        let existingBb = bbMap.get(item.norad_cat_id);
+        if (!existingBb) {
+          existingBb = billboards.add({
+            id: item.norad_cat_id,
+            position: cart,
+            image,
+            scale,
+            color: bbColor,
+            scaleByDistance: new NearFarScalar(600_000, 1.15, 18_000_000, 0.75),
+          });
+          bbMap.set(item.norad_cat_id, existingBb);
+        } else {
+          existingBb.position = cart;
+          existingBb.image = image;
+          existingBb.scale = scale;
+          existingBb.color = bbColor;
+        }
+        nextBbMeta.push({ bb: existingBb, baseAlpha });
+      }
 
       if (viewVariant !== 'landing' && showLabels && (isSelected || isSecondary || item.category === 'iss')) {
-        labels.add({
+        const curTier = tierMap.get(item.norad_cat_id) ?? 'point';
+        const lblOff = resolveLabelPixelOffset(curTier, item.category, isSelected, isSecondary);
+        const lbl = labels.add({
           id: item.norad_cat_id,
           position: cart,
           text: isSecondary ? `Partner: ${item.object_name}` : `${item.object_name}`,
@@ -1327,9 +1483,10 @@ export function CesiumGlobe({
           style: LabelStyle.FILL_AND_OUTLINE,
           horizontalOrigin: HorizontalOrigin.LEFT,
           verticalOrigin: VerticalOrigin.CENTER,
-          pixelOffset: new Cartesian2(14, isSecondary ? -16 : isSelected ? 14 : 0),
+          pixelOffset: new Cartesian2(lblOff.x, lblOff.y),
           disableDepthTestDistance: 0,
         });
+        labelMap.set(item.norad_cat_id, lbl);
       }
     }
 
@@ -1350,16 +1507,155 @@ export function CesiumGlobe({
       nadirPointRef.current.show = false;
     }
 
-    billboardMetaRef.current = nextMeta;
+    catalogPointMetaRef.current = nextPointMeta;
+    billboardMetaRef.current = nextBbMeta;
     posByIdRef.current = nextPosById;
     selectedCartesianRef.current = selectedCartesian;
+    activeLodObjectsRef.current = activeLodList;
 
-    for (const [id, prim] of bbMap.entries()) {
+    for (const [id, prim] of ptMap.entries()) {
       if (!activeIds.has(id)) {
+        catalogPoints.remove(prim);
+        ptMap.delete(id);
+        tierMap.delete(id);
+      }
+    }
+    for (const [id, prim] of bbMap.entries()) {
+      if (!activeBbIds.has(id)) {
         billboards.remove(prim);
         bbMap.delete(id);
       }
     }
+
+    const applyHybridLod = () => {
+      if (viewer.isDestroyed()) return;
+      const camPos = viewer.camera.positionWC;
+      const curVariant = viewVariantRef.current;
+
+      const modelCandidates = activeLodObjectsRef.current
+        .filter((o) => o.isSelected || o.isSecondary)
+        .map((o) => ({
+          noradId: o.noradId,
+          category: o.category,
+          isSelected: o.isSelected,
+          isSecondary: o.isSecondary,
+          cameraDistanceMeters: Cartesian3.distance(camPos, o.cart),
+        }));
+      const eligibleModelSet = new Set(selectEligibleModelIds(modelCandidates, MAX_SIMULTANEOUS_3D_MODELS));
+
+      // Remove and destroy any 3D models no longer in the eligible <=2 slots
+      for (const [id, entry] of modelEntries.entries()) {
+        if (!eligibleModelSet.has(id) || !activeIds.has(id)) {
+          entry.token = ++modelTokenSeqRef.current;
+          if (entry.model && !entry.model.isDestroyed()) {
+            viewer.scene.primitives.remove(entry.model);
+          }
+          modelEntries.delete(id);
+        }
+      }
+
+      for (const obj of activeLodObjectsRef.current) {
+        const camDist = Cartesian3.distance(camPos, obj.cart);
+        const prevTier = tierMap.get(obj.noradId);
+        const modelAllowed = eligibleModelSet.has(obj.noradId);
+        const spec = getModelSpecForCategory(obj.category);
+
+        let mEntry = modelEntries.get(obj.noradId);
+        const wantsModelRange =
+          prevTier === 'model' ? camDist <= LOD_MODEL_EXIT_METERS : camDist <= LOD_MODEL_ENTER_METERS;
+        if (modelAllowed && spec && wantsModelRange && curVariant !== 'landing') {
+          if (!mEntry && obj.category !== 'debris') {
+            const token = ++modelTokenSeqRef.current;
+            mEntry = {
+              model: null,
+              loading: true,
+              ready: false,
+              failed: false,
+              category: obj.category,
+              token,
+            };
+            modelEntries.set(obj.noradId, mEntry);
+            const targetId = obj.noradId;
+            const targetCart = obj.cart;
+            Model.fromGltfAsync({
+              url: spec.url,
+              modelMatrix: Transforms.eastNorthUpToFixedFrame(targetCart),
+              scale: spec.baseScale,
+              minimumPixelSize: spec.minimumPixelSize,
+              maximumScale: spec.maximumScale,
+              id: targetId,
+            })
+              .then((loadedModel) => {
+                const current = modelEntries.get(targetId);
+                if (viewer.isDestroyed() || !current || current.token !== token) {
+                  if (!loadedModel.isDestroyed()) {
+                    loadedModel.destroy();
+                  }
+                  return;
+                }
+                loadedModel.show = false;
+                viewer.scene.primitives.add(loadedModel);
+                current.model = loadedModel;
+                current.loading = false;
+                current.ready = true;
+                refreshHybridLodRef.current();
+              })
+              .catch(() => {
+                const current = modelEntries.get(targetId);
+                if (current && current.token === token) {
+                  current.loading = false;
+                  current.ready = false;
+                  current.failed = true;
+                  refreshHybridLodRef.current();
+                }
+              });
+          } else if (mEntry?.ready && mEntry.model && !mEntry.model.isDestroyed()) {
+            mEntry.model.modelMatrix = Transforms.eastNorthUpToFixedFrame(
+              obj.cart,
+              undefined,
+              scratchModelMatrixRef.current,
+            );
+          }
+        }
+
+        const tier = resolveObjectLodTier({
+          category: obj.category,
+          isSelected: obj.isSelected,
+          isSecondary: obj.isSecondary,
+          cameraDistanceMeters: camDist,
+          previousTier: prevTier,
+          modelAllowed,
+          modelReady: Boolean(mEntry?.ready && mEntry.model && !mEntry.model.isDestroyed()),
+          modelFailed: Boolean(mEntry?.failed),
+          viewVariant: curVariant,
+        });
+
+        if (prevTier !== tier) {
+          tierMap.set(obj.noradId, tier);
+
+          const ptPrim = ptMap.get(obj.noradId);
+          if (ptPrim) ptPrim.show = tier === 'point';
+
+          const bbPrim = bbMap.get(obj.noradId);
+          if (bbPrim) bbPrim.show = tier === 'billboard';
+
+          if (mEntry?.model && !mEntry.model.isDestroyed()) {
+            mEntry.model.show = tier === 'model';
+          }
+
+          const lblPrim = labelMapRef.current.get(obj.noradId);
+          if (lblPrim) {
+            const off = resolveLabelPixelOffset(tier, obj.category, obj.isSelected, obj.isSecondary);
+            lblPrim.pixelOffset = new Cartesian2(off.x, off.y);
+          }
+        }
+      }
+
+      viewer.scene.requestRender();
+    };
+
+    refreshHybridLodRef.current = applyHybridLod;
+    applyHybridLod();
 
     if (viewVariant !== 'landing' && trackSelected && selectedCartesian) {
       viewer.camera.lookAt(selectedCartesian, new HeadingPitchRange(0, -0.58, 2_700_000));

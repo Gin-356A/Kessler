@@ -132,7 +132,15 @@ export function CatalogSidebar({
         <div>
           <h2 className="text-lg font-semibold text-[#0B1220]">Objects</h2>
           <p className="text-sm text-[#3B4558] tabular-nums">
-            {summary ? `${summary.total_tracked} tracked` : 'Loading'} / {successfulPropagationCount} on globe
+            {satellites.length > 0
+              ? `${satellites.length} active`
+              : summary
+                ? `${summary.total_tracked} tracked`
+                : 'Loading'}{' '}
+            / {successfulPropagationCount} on globe
+            {summary && satellites.length > 0 && summary.total_tracked > satellites.length
+              ? ` (${summary.total_tracked} master)`
+              : ''}
           </p>
         </div>
         <Button

@@ -153,7 +153,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
             <Layers className="h-4 w-4" aria-hidden="true" />
             <span>Objects</span>
             <span className="tabular-nums opacity-80">
-              {props.summary?.total_tracked ?? props.satellites.length}
+              {props.satellites.length > 0 ? props.satellites.length : (props.summary?.total_tracked ?? 0)}
             </span>
           </Button>
 
