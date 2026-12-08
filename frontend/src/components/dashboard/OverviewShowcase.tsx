@@ -69,7 +69,6 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
   const {
     leftPanelOpen,
     setLeftPanelOpen,
-    rightPanelOpen,
     setRightPanelOpen,
     selectedNoradId,
     secondaryNoradId,
@@ -157,22 +156,6 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
               {props.summary?.total_tracked ?? props.satellites.length}
             </span>
           </Button>
-
-          {selectedNoradId !== null ? (
-            <Button
-              size="sm"
-              variant={mobileSheet === 'telemetry' || rightPanelOpen ? 'activeGlassStandalone' : 'glass'}
-              className="rounded-[14px] shadow-sm"
-              onClick={() => {
-                const opening = !(mobileSheet === 'telemetry' || (mobileSheet !== 'catalog' && rightPanelOpen));
-                setMobileSheet(opening ? 'telemetry' : 'none');
-                setRightPanelOpen(opening);
-              }}
-            >
-              <Crosshair className="h-4 w-4" aria-hidden="true" />
-              <span>Inspector</span>
-            </Button>
-          ) : null}
 
           {selectedNoradId !== null || secondaryNoradId !== null ? (
             <Button
