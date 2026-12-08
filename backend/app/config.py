@@ -111,6 +111,14 @@ def validate_config() -> None:
         raise ValueError("MANEUVER_SOLVER_ATOL_VEL_KM_S must be in [1e-15, 1e-6]")
     if not (0.1 <= MANEUVER_SOLVER_MAX_STEP_SECONDS <= 300.0):
         raise ValueError("MANEUVER_SOLVER_MAX_STEP_SECONDS must be in [0.1, 300.0]")
+    if STARLINK_SAMPLE_SIZE > 500:
+        raise ValueError("STARLINK_SAMPLE_SIZE cannot exceed 500")
+    if CATALOG_MAX_OBJECTS > 2000:
+        raise ValueError("CATALOG_MAX_OBJECTS cannot exceed 2000 in Step 3")
+    if CATALOG_SELECTION_STRATEGY not in {"legacy", "deterministic_nested"}:
+        raise ValueError("CATALOG_SELECTION_STRATEGY must be 'legacy' or 'deterministic_nested'")
+    if not CELESTRAK_DEBRIS_GROUPS:
+        raise ValueError("CELESTRAK_DEBRIS_GROUPS must contain at least one group")
 
 # ---------------------------------------------------------------------------
 # CelesTrak API
@@ -488,11 +496,28 @@ STEP4_ASSESS_MAX_FINALISTS: int = _parse_int_env(
 )
 
 # ---------------------------------------------------------------------------
-# Data sampling
+# Data sampling & catalog expansion (Step 3)
 # ---------------------------------------------------------------------------
 
-# How many Starlink records to keep from the full dataset
+# How many Starlink records to keep from the full dataset (up to 500)
 STARLINK_SAMPLE_SIZE: int = _parse_int_env("STARLINK_SAMPLE_SIZE", "10", minimum=1)
+
+# Optional cap on debris records (0 = unlimited / all valid records from configured groups)
+DEBRIS_SAMPLE_SIZE: int = _parse_int_env("DEBRIS_SAMPLE_SIZE", "0", minimum=0)
+
+# Optional cap on total selected catalog objects (0 = unlimited / legacy per-category; max 2000 in Step 3)
+CATALOG_MAX_OBJECTS: int = _parse_int_env("CATALOG_MAX_OBJECTS", "0", minimum=0)
+
+# Catalog selection strategy: 'legacy' (preserve existing order) or 'deterministic_nested'
+CATALOG_SELECTION_STRATEGY: str = os.getenv("CATALOG_SELECTION_STRATEGY", "legacy").strip().lower()
+
+# Comma-separated CelesTrak debris groups (legacy default: cosmos-2251-debris)
+CELESTRAK_DEBRIS_GROUPS: tuple[str, ...] = tuple(
+    g.strip() for g in os.getenv("CELESTRAK_DEBRIS_GROUPS", "cosmos-2251-debris").split(",") if g.strip()
+)
+
+# Bounded retries for transient CelesTrak network/5xx errors (never retries 4xx/429)
+CELESTRAK_MAX_RETRIES: int = _parse_int_env("CELESTRAK_MAX_RETRIES", "2", minimum=0, maximum=5)
 
 # ---------------------------------------------------------------------------
 # API metadata

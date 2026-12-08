@@ -22,6 +22,7 @@ import math
 import os
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -725,41 +726,104 @@ def _parse_retry_after(response: httpx.Response) -> Optional[int]:
         return None
 
 
+def _effective_starlink_sample_size() -> int:
+    if config.STARLINK_SAMPLE_SIZE != _INITIAL_STARLINK_SAMPLE_SIZE:
+        return config.STARLINK_SAMPLE_SIZE
+    return STARLINK_SAMPLE_SIZE
+
+
+_INITIAL_STARLINK_SAMPLE_SIZE = STARLINK_SAMPLE_SIZE
+
+
+def _deduplicate_records_deterministic(
+    records: List[SatelliteRecord],
+    source_label: str,
+) -> Tuple[List[SatelliteRecord], List[str]]:
+    """Deduplicate records by NORAD ID, preferring skyfield_valid=True and newest epoch."""
+    by_id: Dict[int, SatelliteRecord] = {}
+    ordered_ids: List[int] = []
+    dup_count = 0
+    for rec in records:
+        nid = rec.norad_cat_id
+        if nid not in by_id:
+            by_id[nid] = rec
+            ordered_ids.append(nid)
+            continue
+        dup_count += 1
+        existing = by_id[nid]
+        if not existing.skyfield_valid and rec.skyfield_valid:
+            by_id[nid] = rec
+        elif existing.skyfield_valid == rec.skyfield_valid:
+            ex_ep = _parse_epoch_for_dedup(existing.epoch)
+            ca_ep = _parse_epoch_for_dedup(rec.epoch)
+            if ex_ep is None or (ca_ep is not None and ca_ep > ex_ep):
+                by_id[nid] = rec
+    warns = (
+        [f"Resolved {dup_count} duplicate NORAD_CAT_ID entries across '{source_label}' deterministically."]
+        if dup_count > 0
+        else []
+    )
+    return [by_id[nid] for nid in ordered_ids], warns
+
+
 def _fetch_and_parse_with_meta(
     url: str,
     category: SatelliteCategory,
     source_category: str,
 ) -> Tuple[List[SatelliteRecord], List[str], bool, Optional[int], bool]:
     warnings: List[str] = []
-    try:
-        csv_text = _fetch_csv(url)
-    except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
-        retry_after = _parse_retry_after(exc.response)
-        allow_fallback = False
-        if code == 404:
-            warnings.append(f"CelesTrak returned 404 for '{source_category}' — resource not found.")
-            allow_fallback = True
-        elif code == 403:
-            warnings.append(f"CelesTrak returned 403 for '{source_category}' — access forbidden.")
-        elif code == 429:
-            msg = f"CelesTrak returned 429 for '{source_category}' — too many requests."
-            if retry_after is not None:
-                msg += f" Retry-After: {retry_after}s."
-            warnings.append(msg)
-        elif code >= 500:
-            msg = f"CelesTrak server error ({code}) for '{source_category}'."
-            if retry_after is not None:
-                msg += f" Retry-After: {retry_after}s."
-            warnings.append(msg)
-        else:
-            warnings.append(f"HTTP {code} from CelesTrak for '{source_category}'.")
-        return [], warnings, allow_fallback, retry_after, False
-    except httpx.TimeoutException:
-        warnings.append(f"Request timed out for '{source_category}'.")
-        return [], warnings, False, None, False
-    except httpx.RequestError as exc:
-        warnings.append(f"Network error fetching '{source_category}': {exc}")
+    max_retries = max(0, int(getattr(config, "CELESTRAK_MAX_RETRIES", 0)))
+    csv_text: Optional[str] = None
+    last_exc: Optional[Exception] = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            csv_text = _fetch_csv(url)
+            last_exc = None
+            break
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            retry_after = _parse_retry_after(exc.response)
+            if code >= 500 and attempt < max_retries:
+                last_exc = exc
+                time.sleep(min(2.0, 0.25 * (2 ** attempt)))
+                continue
+            allow_fallback = False
+            if code == 404:
+                warnings.append(f"CelesTrak returned 404 for '{source_category}' — resource not found.")
+                allow_fallback = True
+            elif code == 403:
+                warnings.append(f"CelesTrak returned 403 for '{source_category}' — access forbidden.")
+            elif code == 429:
+                msg = f"CelesTrak returned 429 for '{source_category}' — too many requests."
+                if retry_after is not None:
+                    msg += f" Retry-After: {retry_after}s."
+                warnings.append(msg)
+            elif code >= 500:
+                msg = f"CelesTrak server error ({code}) for '{source_category}'."
+                if retry_after is not None:
+                    msg += f" Retry-After: {retry_after}s."
+                warnings.append(msg)
+            else:
+                warnings.append(f"HTTP {code} from CelesTrak for '{source_category}'.")
+            return [], warnings, allow_fallback, retry_after, False
+        except httpx.TimeoutException as exc:
+            last_exc = exc
+            if attempt < max_retries:
+                time.sleep(min(2.0, 0.25 * (2 ** attempt)))
+                continue
+            warnings.append(f"Request timed out for '{source_category}'.")
+            return [], warnings, False, None, False
+        except httpx.RequestError as exc:
+            last_exc = exc
+            if attempt < max_retries:
+                time.sleep(min(2.0, 0.25 * (2 ** attempt)))
+                continue
+            warnings.append(f"Network error fetching '{source_category}': {exc}")
+            return [], warnings, False, None, False
+
+    if csv_text is None:
+        warnings.append(f"Failed fetching '{source_category}': {last_exc}")
         return [], warnings, False, None, False
 
     lowered = csv_text.strip().lower()
@@ -796,10 +860,14 @@ def _fetch_starlink_with_meta() -> Tuple[List[SatelliteRecord], List[str], Optio
     records, warnings, _, retry_after, not_updated = _fetch_and_parse_with_meta(
         url, SatelliteCategory.STARLINK, "GROUP_starlink"
     )
-    if len(records) > STARLINK_SAMPLE_SIZE:
-        records = records[:STARLINK_SAMPLE_SIZE]
+    sample_limit = _effective_starlink_sample_size()
+    if config.CATALOG_SELECTION_STRATEGY == "deterministic_nested":
+        records = [r for r in records if r.skyfield_valid]
+        records.sort(key=lambda r: r.norad_cat_id)
+    if len(records) > sample_limit:
+        records = records[:sample_limit]
         warnings.append(
-            f"Starlink dataset trimmed to {STARLINK_SAMPLE_SIZE} representative records."
+            f"Starlink dataset trimmed to {sample_limit} representative records."
         )
     return records, warnings, retry_after, not_updated
 
@@ -816,18 +884,55 @@ def fetch_starlink() -> Tuple[List[SatelliteRecord], List[str]]:
 
 
 def _fetch_debris_with_meta() -> Tuple[List[SatelliteRecord], List[str], Optional[int], bool]:
-    group_url = _build_url({"GROUP": "cosmos-2251-debris", "FORMAT": "CSV"})
-    records, warnings, allow_fallback, retry_after, not_updated = _fetch_and_parse_with_meta(
-        group_url, SatelliteCategory.DEBRIS, "GROUP_cosmos-2251-debris"
-    )
-    if records or not allow_fallback:
-        return records, warnings, retry_after, not_updated
+    groups = tuple(getattr(config, "CELESTRAK_DEBRIS_GROUPS", ("cosmos-2251-debris",)))
+    if len(groups) == 1 and groups[0] == "cosmos-2251-debris" and config.DEBRIS_SAMPLE_SIZE == 0 and config.CATALOG_SELECTION_STRATEGY != "deterministic_nested":
+        group_url = _build_url({"GROUP": "cosmos-2251-debris", "FORMAT": "CSV"})
+        records, warnings, allow_fallback, retry_after, not_updated = _fetch_and_parse_with_meta(
+            group_url, SatelliteCategory.DEBRIS, "GROUP_cosmos-2251-debris"
+        )
+        if records or not allow_fallback:
+            return records, warnings, retry_after, not_updated
 
-    name_url = _build_url({"NAME": "COSMOS 2251 DEB", "FORMAT": "CSV"})
-    fallback_records, fallback_warnings, _, fallback_retry, fb_not_updated = _fetch_and_parse_with_meta(
-        name_url, SatelliteCategory.DEBRIS, "NAME_COSMOS_2251_DEB"
-    )
-    return fallback_records, warnings + fallback_warnings, fallback_retry, fb_not_updated
+        name_url = _build_url({"NAME": "COSMOS 2251 DEB", "FORMAT": "CSV"})
+        fallback_records, fallback_warnings, _, fallback_retry, fb_not_updated = _fetch_and_parse_with_meta(
+            name_url, SatelliteCategory.DEBRIS, "NAME_COSMOS_2251_DEB"
+        )
+        return fallback_records, warnings + fallback_warnings, fallback_retry, fb_not_updated
+
+    combined: List[SatelliteRecord] = []
+    all_warnings: List[str] = []
+    max_retry: Optional[int] = None
+    any_not_updated = False
+    for grp in groups:
+        group_url = _build_url({"GROUP": grp, "FORMAT": "CSV"})
+        recs, warns, allow_fallback, retry_after, not_updated = _fetch_and_parse_with_meta(
+            group_url, SatelliteCategory.DEBRIS, f"GROUP_{grp}"
+        )
+        all_warnings.extend(warns)
+        if not recs and allow_fallback and grp == "cosmos-2251-debris":
+            name_url = _build_url({"NAME": "COSMOS 2251 DEB", "FORMAT": "CSV"})
+            fb_recs, fb_warns, _, fb_retry, fb_not_upd = _fetch_and_parse_with_meta(
+                name_url, SatelliteCategory.DEBRIS, "NAME_COSMOS_2251_DEB"
+            )
+            recs = fb_recs
+            all_warnings.extend(fb_warns)
+            retry_after = fb_retry if fb_retry is not None else retry_after
+            not_updated = not_updated or fb_not_upd
+        if retry_after is not None:
+            max_retry = max(max_retry or 0, retry_after)
+        any_not_updated = any_not_updated or not_updated
+        combined.extend(recs)
+
+    deduped, dup_warns = _deduplicate_records_deterministic(combined, "debris_groups")
+    all_warnings.extend(dup_warns)
+    if config.CATALOG_SELECTION_STRATEGY == "deterministic_nested":
+        deduped = [r for r in deduped if r.skyfield_valid]
+        deduped.sort(key=lambda r: r.norad_cat_id)
+    debris_cap = int(getattr(config, "DEBRIS_SAMPLE_SIZE", 0))
+    if debris_cap > 0 and len(deduped) > debris_cap:
+        deduped = deduped[:debris_cap]
+        all_warnings.append(f"Debris dataset trimmed to {debris_cap} deterministic records.")
+    return deduped, all_warnings, (max_retry if not deduped else None), (any_not_updated and not deduped)
 
 
 def fetch_debris() -> Tuple[List[SatelliteRecord], List[str]]:
@@ -1037,6 +1142,93 @@ def get_debris(force: bool = False) -> Tuple[List[SatelliteRecord], List[str]]:
     return _refresh_category(SatelliteCategory.DEBRIS, _fetch_debris_with_meta, force)
 
 
+def _catalog_selection_token_suffix() -> Tuple[Any, ...]:
+    return (
+        config.CATALOG_SELECTION_STRATEGY,
+        int(config.CATALOG_MAX_OBJECTS),
+        int(_effective_starlink_sample_size()),
+        int(config.DEBRIS_SAMPLE_SIZE),
+    )
+
+
+def select_deterministic_catalog(
+    records_by_cat: Dict[SatelliteCategory, List[SatelliteRecord]],
+) -> Tuple[Dict[SatelliteCategory, List[SatelliteRecord]], List[str]]:
+    """
+    Apply deterministic, nested, priority-preserving catalog selection.
+
+    Guarantees that for a fixed valid master pool sorted by norad_cat_id:
+      selected(1000) is a subset of selected(1500), which is a subset of selected(2000).
+    """
+    max_objects = int(config.CATALOG_MAX_OBJECTS)
+    strategy = config.CATALOG_SELECTION_STRATEGY
+    if strategy != "deterministic_nested" and max_objects <= 0:
+        return records_by_cat, []
+
+    warnings: List[str] = []
+    seen_ids: set[int] = set()
+    invalid_count = 0
+    dup_count = 0
+    pools: Dict[SatelliteCategory, List[SatelliteRecord]] = {
+        cat: [] for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS)
+    }
+
+    for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+        for rec in records_by_cat.get(cat, []):
+            if not rec.skyfield_valid:
+                invalid_count += 1
+                continue
+            if rec.norad_cat_id in seen_ids:
+                dup_count += 1
+                continue
+            seen_ids.add(rec.norad_cat_id)
+            pools[cat].append(rec)
+        pools[cat].sort(key=lambda r: r.norad_cat_id)
+
+    if invalid_count > 0:
+        warnings.append(f"Excluded {invalid_count} records failing orbital validity/Skyfield OMM checks.")
+    if dup_count > 0:
+        warnings.append(f"Resolved {dup_count} cross-category duplicate NORAD_CAT_IDs by priority (iss > starlink > debris).")
+
+    sl_cap = _effective_starlink_sample_size()
+    deb_cap = int(config.DEBRIS_SAMPLE_SIZE)
+    iss_sel = pools[SatelliteCategory.ISS]
+    sl_pool = pools[SatelliteCategory.STARLINK][:sl_cap]
+    deb_pool = pools[SatelliteCategory.DEBRIS][:deb_cap] if deb_cap > 0 else pools[SatelliteCategory.DEBRIS]
+
+    if max_objects > 0:
+        iss_sel = iss_sel[:max_objects]
+        remaining = max(0, max_objects - len(iss_sel))
+        # Nested allocation: Starlink up to min(sl_cap, remaining), Debris takes remaining,
+        # redistributing any unused Starlink quota to Debris (and vice versa if Debris is short).
+        sl_take = min(len(sl_pool), remaining)
+        deb_take = min(len(deb_pool), remaining - sl_take)
+        leftover = remaining - sl_take - deb_take
+        if leftover > 0 and sl_take < len(sl_pool):
+            extra_sl = min(leftover, len(sl_pool) - sl_take)
+            sl_take += extra_sl
+            leftover -= extra_sl
+        if leftover > 0 and deb_take < len(deb_pool):
+            extra_deb = min(leftover, len(deb_pool) - deb_take)
+            deb_take += extra_deb
+        sl_sel = sl_pool[:sl_take]
+        deb_sel = deb_pool[:deb_take]
+        actual_total = len(iss_sel) + len(sl_sel) + len(deb_sel)
+        if actual_total < max_objects:
+            warnings.append(
+                f"Requested catalog size {max_objects}, but only {actual_total} valid unique objects were available."
+            )
+    else:
+        sl_sel = sl_pool
+        deb_sel = deb_pool
+
+    return {
+        SatelliteCategory.ISS: iss_sel,
+        SatelliteCategory.STARLINK: sl_sel,
+        SatelliteCategory.DEBRIS: deb_sel,
+    }, warnings
+
+
 def get_all_satellites(
     category: Optional[str] = None,
     limit: Optional[int] = None,
@@ -1067,10 +1259,19 @@ def get_all_satellites(
         all_records.extend(recs)
         all_warnings.extend(warns)
     else:
-        for getter in (get_iss, get_starlink, get_debris):
+        raw_by_cat: Dict[SatelliteCategory, List[SatelliteRecord]] = {}
+        for cat, getter in (
+            (SatelliteCategory.ISS, get_iss),
+            (SatelliteCategory.STARLINK, get_starlink),
+            (SatelliteCategory.DEBRIS, get_debris),
+        ):
             recs, warns = getter(force=force)
-            all_records.extend(recs)
+            raw_by_cat[cat] = recs
             all_warnings.extend(warns)
+        selected_by_cat, sel_warns = select_deterministic_catalog(raw_by_cat)
+        all_warnings.extend(sel_warns)
+        for cat in (SatelliteCategory.ISS, SatelliteCategory.STARLINK, SatelliteCategory.DEBRIS):
+            all_records.extend(selected_by_cat[cat])
 
     # Apply limit
     if limit is not None and limit > 0:
@@ -1253,8 +1454,13 @@ def capture_dataset_snapshot_with_token() -> Tuple[
             elif token_valid:
                 token_parts.append(_build_entry_token(entry))
 
+    selected_by_cat, sel_warns = select_deterministic_catalog(records_by_cat)
+    if sel_warns:
+        warnings_by_cat[SatelliteCategory.DEBRIS] = list(warnings_by_cat.get(SatelliteCategory.DEBRIS, [])) + sel_warns
+    token_parts.append(_catalog_selection_token_suffix())
+
     return (
-        records_by_cat,
+        selected_by_cat,
         warnings_by_cat,
         origins_by_cat,
         offline,
@@ -1272,6 +1478,7 @@ def get_dataset_cache_token() -> Optional[Tuple[Any, ...]]:
             if not entry.records or (not offline and entry.is_expired):
                 return None
             parts.append(_build_entry_token(entry))
+    parts.append(_catalog_selection_token_suffix())
     return tuple(parts)
 
 

@@ -66,6 +66,7 @@ export function CatalogSidebar({
   } = useMissionControl();
 
   const [sortMode, setSortMode] = useState<CatalogSortMode>('category');
+  const [visibleLimit, setVisibleLimit] = useState<number>(200);
 
   const filteredSatellites = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -241,7 +242,8 @@ export function CatalogSidebar({
         ) : filteredSatellites.length === 0 ? (
           <div className="p-5 text-base text-[#3B4558]">No objects match. Adjust search or enable categories inside View.</div>
         ) : (
-          filteredSatellites.map((sat) => {
+          <>
+            {filteredSatellites.slice(0, visibleLimit).map((sat) => {
             const isSelected = sat.norad_cat_id === selectedNoradId;
             const isSecondary = sat.norad_cat_id === secondaryNoradId;
             const pos = positionsByNorad.get(sat.norad_cat_id);
@@ -285,7 +287,19 @@ export function CatalogSidebar({
                 <span className="text-sm font-medium text-[#3B4558] shrink-0">{formatCategoryLabel(sat.category)}</span>
               </button>
             );
-          })
+          })}
+            {filteredSatellites.length > visibleLimit ? (
+              <div className="p-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + 200)}
+                  className="rounded-lg border border-[#0B1220]/15 px-3 py-1.5 text-xs font-medium text-[#0B1220] hover:bg-[#0B1220]/5 cursor-pointer"
+                >
+                  Show more ({filteredSatellites.length - visibleLimit} remaining)
+                </button>
+              </div>
+            ) : null}
+          </>
         )}
       </div>
 

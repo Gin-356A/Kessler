@@ -1,15 +1,17 @@
 import hashlib
 import math
+import os
 import threading
 import time
 import uuid
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from app import config
 
@@ -165,6 +167,76 @@ class ImmutableCatalogSnapshot:
 _catalog_snapshots: "OrderedDict[Tuple[str, str], ImmutableCatalogSnapshot]" = OrderedDict()
 _catalog_snapshot_owners: Dict[Tuple[str, str], Set[str]] = {}
 _lease_to_snapshot: Dict[str, Tuple[str, str]] = {}
+
+
+@dataclass(frozen=True)
+class ScreeningDiagnostics:
+    algorithm_mode: str
+    requested_algorithm: str
+    actual_algorithm_used: str
+    cache_hit: bool
+    interrupted: bool
+    failed: bool
+    fallback_reason: Optional[str]
+    valid_objects: int
+    unique_pairs: int
+    intervals_processed: int
+    spatial_candidate_pairs: int
+    spatial_candidate_pair_intervals: int
+    swept_rejected_candidates: int
+    refinement_candidates: int
+    distinct_events: int
+    invalid_states: int
+    peak_candidate_batch: int
+    propagation_ms: float
+    radial_shell_ms: float
+    spatial_index_ms: float
+    spatial_query_ms: float
+    swept_interval_ms: float
+    refinement_ms: float
+    dedup_ms: float
+    total_ms: float
+    invalid_coarse_states: int = 0
+    invalid_refinement_states: int = 0
+    unique_affected_objects: int = 0
+    affected_objects_summary: Tuple[Dict[str, Any], ...] = ()
+    first_invalid_timestamp_utc: Optional[str] = None
+    last_invalid_timestamp_utc: Optional[str] = None
+    refinement_evals_used: Optional[int] = None
+    refinement_eval_budget: Optional[int] = None
+    candidate_budget_limit: int = 0
+    stored_event_limit: int = 0
+    completeness_reasons: Tuple[str, ...] = ()
+    exhausted_budgets: Tuple[str, ...] = ()
+
+
+_diag_lock = threading.Lock()
+_last_screening_diagnostics: Optional[ScreeningDiagnostics] = None
+_tls_diag = threading.local()
+
+
+def _record_diagnostics(diag: ScreeningDiagnostics) -> None:
+    global _last_screening_diagnostics
+    _tls_diag.last = diag
+    with _diag_lock:
+        _last_screening_diagnostics = diag
+
+
+def get_last_screening_diagnostics(scope: str = "global") -> Optional[Dict[str, Any]]:
+    if scope == "thread":
+        local = getattr(_tls_diag, "last", None)
+        return asdict(local) if local is not None else None
+    with _diag_lock:
+        return asdict(_last_screening_diagnostics) if _last_screening_diagnostics is not None else None
+
+
+def _get_broadphase_mode() -> str:
+    raw = os.getenv("KESSLER_BROADPHASE_MODE", "auto").strip().lower()
+    if raw in {"reference", "ckdtree", "auto"}:
+        return raw
+    raise InvalidParametersError(
+        f"Invalid KESSLER_BROADPHASE_MODE={raw!r}. Expected 'auto', 'ckdtree', or 'reference'."
+    )
 
 
 def ensure_collision_executor() -> ThreadPoolExecutor:
@@ -526,7 +598,12 @@ def _compute_window_and_memory_budget(
     per_screening_budget_bytes = int(
         (COLLISION_MAX_TEMP_MEMORY_MB * 1024.0 * 1024.0) / max(1, COLLISION_MAX_CONCURRENT_SCREENINGS)
     )
-    spatial_overhead_bytes = (num_objects * num_objects * 6) if (num_pairs > 25000 and num_objects <= 1500) else 0
+    bp_mode = _get_broadphase_mode()
+    use_ckdtree = (bp_mode == "ckdtree") or (bp_mode == "auto" and num_pairs > 25000)
+    if use_ckdtree:
+        spatial_overhead_bytes = num_pairs * 8 + num_objects * 64
+    else:
+        spatial_overhead_bytes = (num_objects * num_objects * 6) if (num_pairs > 25000 and num_objects <= 1500) else 0
     usable_budget_bytes = max(1, per_screening_budget_bytes - spatial_overhead_bytes)
     pair_batch = min(max(1, num_pairs), COLLISION_PAIR_BATCH_SIZE)
     bytes_per_timestep = max(1, num_objects * 96 + pair_batch * 48)
@@ -595,6 +672,8 @@ def _broad_phase_screen_window(
     evaluated_intervals_ref: List[int],
     fully_evaluated_pairs_in_window: np.ndarray,
     cancel_event: Optional[threading.Event] = None,
+    broadphase_mode: Optional[str] = None,
+    diag_acc: Optional[Dict[str, float]] = None,
 ) -> bool:
     num_pairs = len(pairs)
     num_intervals = len(dt_seconds)
@@ -663,8 +742,307 @@ def _broad_phase_screen_window(
     orb_obj_int = ep_obj_valid & (r_min_obj_safe >= R_EARTH_MIN_KM)
 
     budget_exceeded = False
+    eff_mode = broadphase_mode if broadphase_mode in {"reference", "ckdtree", "auto"} else _get_broadphase_mode()
+    use_ckdtree = (eff_mode == "ckdtree") or (eff_mode == "auto" and num_pairs > 25000)
+
+    if use_ckdtree:
+        if diag_acc is not None:
+            diag_acc["actual_algorithm"] = "ckdtree"
+        t_rs0 = time.perf_counter()
+        all_a = pair_arr[:, 0]
+        all_b = pair_arr[:, 1]
+        both_valid_win = all_valid_obj[all_a] & all_valid_obj[all_b]
+        pairs_ever_valid |= both_valid_win
+        both_orbital_win = (
+            in_orbital_obj[all_a]
+            & in_orbital_obj[all_b]
+            & (r_env_min_obj[all_a] >= R_EARTH_MIN_KM)
+            & (r_env_min_obj[all_b] >= R_EARTH_MIN_KM)
+        )
+        shell_disjoint = both_orbital_win & (
+            (r_env_min_obj[all_b] > r_env_max_obj[all_a] + threshold_km)
+            | (r_env_min_obj[all_a] > r_env_max_obj[all_b] + threshold_km)
+        )
+        skipped_mask = shell_disjoint
+        skipped_count = int(np.sum(skipped_mask))
+        evaluated_intervals_ref[0] += skipped_count * num_intervals
+        fully_evaluated_pairs_in_window |= skipped_mask
+        pairs_with_evaluated_intervals |= skipped_mask
+        if diag_acc is not None:
+            diag_acc["radial_shell_ms"] += (time.perf_counter() - t_rs0) * 1000.0
+
+        active_mask = ~skipped_mask
+        active_count = num_pairs - skipped_count
+        if active_count == 0:
+            return False
+
+        raw_keys = (all_a.astype(np.int64) << 32) | all_b.astype(np.int64)
+        if raw_keys.size > 1 and not bool(np.all(raw_keys[:-1] <= raw_keys[1:])):
+            key_order = np.argsort(raw_keys, kind="mergesort")
+            pair_keys = raw_keys[key_order]
+            orig_pair_indices = key_order.astype(np.int32)
+        else:
+            pair_keys = raw_keys
+            orig_pair_indices = np.arange(num_pairs, dtype=np.int32)
+
+        active_obj_mask = np.zeros(num_objects, dtype=bool)
+        active_obj_mask[all_a[active_mask]] = True
+        active_obj_mask[all_b[active_mask]] = True
+        active_obj_indices = np.where(active_obj_mask)[0]
+
+        a_obj_int = np.where(
+            orb_obj_int,
+            1.25 * (MU_EARTH_KM3_S2 / np.maximum(r_min_obj_safe, R_EARTH_MIN_KM) ** 2)
+            + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2,
+            0.0,
+        )
+        pad_obj = np.where(orb_obj_int, 0.125 * a_obj_int * (dt_row ** 2) + 0.05, 0.0)
+        lo_all = (np.minimum(pos_km[:, :-1, :], pos_km[:, 1:, :]) - pad_obj[:, :, None]).astype(np.float32)
+        hi_all = (np.maximum(pos_km[:, :-1, :], pos_km[:, 1:, :]) + pad_obj[:, :, None]).astype(np.float32)
+        unbounded_obj = ~orb_obj_int
+        thresh_f32 = np.float32(threshold_km + 1e-2)
+
+        completed_intervals = 0
+        block_size = 4
+        for b_start in range(0, num_intervals, block_size):
+            if cancel_event is not None and cancel_event.is_set():
+                budget_exceeded = True
+                break
+            b_end = min(b_start + block_size, num_intervals)
+            b_len = b_end - b_start
+            lo_blk = np.min(lo_all[:, b_start:b_end, :], axis=1)
+            hi_blk = np.max(hi_all[:, b_start:b_end, :], axis=1)
+            hi_blk_pad = hi_blk + thresh_f32
+            ub_blk = np.any(unbounded_obj[:, b_start:b_end], axis=1)
+
+            bounded_ok = (
+                active_obj_mask
+                & (~ub_blk)
+                & np.isfinite(lo_blk).all(axis=1)
+                & np.isfinite(hi_blk).all(axis=1)
+            )
+            centers = 0.5 * (lo_blk.astype(np.float64) + hi_blk.astype(np.float64))
+            half_ext = 0.5 * np.maximum(0.0, hi_blk.astype(np.float64) - lo_blk.astype(np.float64))
+            radii = np.sqrt(np.sum(half_ext * half_ext, axis=1))
+
+            normal_idx = np.where(bounded_ok & (radii <= 2500.0))[0]
+            wide_idx = np.where(active_obj_mask & ((~bounded_ok) | (radii > 2500.0)))[0]
+
+            cand_keys_parts: List[np.ndarray] = []
+            if normal_idx.size >= 2:
+                t_idx0 = time.perf_counter()
+                r_max = float(np.max(radii[normal_idx]))
+                query_r = 2.0 * r_max + float(threshold_km) + 0.05
+                tree = cKDTree(centers[normal_idx])
+                if diag_acc is not None:
+                    diag_acc["spatial_index_ms"] += (time.perf_counter() - t_idx0) * 1000.0
+                t_q0 = time.perf_counter()
+                local_pairs = tree.query_pairs(r=query_r, output_type="ndarray")
+                if diag_acc is not None:
+                    diag_acc["spatial_query_ms"] += (time.perf_counter() - t_q0) * 1000.0
+                if local_pairs.size > 0:
+                    ia_n = normal_idx[local_pairs[:, 0]]
+                    ib_n = normal_idx[local_pairs[:, 1]]
+                    ov_n = (
+                        (lo_blk[ia_n, 0] <= hi_blk_pad[ib_n, 0])
+                        & (lo_blk[ib_n, 0] <= hi_blk_pad[ia_n, 0])
+                        & (lo_blk[ia_n, 1] <= hi_blk_pad[ib_n, 1])
+                        & (lo_blk[ib_n, 1] <= hi_blk_pad[ia_n, 1])
+                        & (lo_blk[ia_n, 2] <= hi_blk_pad[ib_n, 2])
+                        & (lo_blk[ib_n, 2] <= hi_blk_pad[ia_n, 2])
+                    )
+                    if ov_n.any():
+                        ia_ov = ia_n[ov_n].astype(np.int64)
+                        ib_ov = ib_n[ov_n].astype(np.int64)
+                        cand_keys_parts.append((ia_ov << 32) | ib_ov)
+
+            if wide_idx.size > 0 and active_obj_indices.size > 1:
+                w_a_parts: List[np.ndarray] = []
+                w_b_parts: List[np.ndarray] = []
+                for w_i in wide_idx:
+                    if cancel_event is not None and cancel_event.is_set():
+                        budget_exceeded = True
+                        break
+                    others = active_obj_indices[active_obj_indices != w_i]
+                    if others.size == 0:
+                        continue
+                    w_arr = np.full(others.size, w_i, dtype=np.int64)
+                    a_w = np.minimum(w_arr, others.astype(np.int64))
+                    b_w = np.maximum(w_arr, others.astype(np.int64))
+                    ov_w = (
+                        ub_blk[a_w]
+                        | ub_blk[b_w]
+                        | (
+                            (lo_blk[a_w, 0] <= hi_blk_pad[b_w, 0])
+                            & (lo_blk[b_w, 0] <= hi_blk_pad[a_w, 0])
+                            & (lo_blk[a_w, 1] <= hi_blk_pad[b_w, 1])
+                            & (lo_blk[b_w, 1] <= hi_blk_pad[a_w, 1])
+                            & (lo_blk[a_w, 2] <= hi_blk_pad[b_w, 2])
+                            & (lo_blk[b_w, 2] <= hi_blk_pad[a_w, 2])
+                        )
+                    )
+                    if ov_w.any():
+                        w_a_parts.append(a_w[ov_w])
+                        w_b_parts.append(b_w[ov_w])
+                if w_a_parts:
+                    cand_keys_parts.append((np.concatenate(w_a_parts) << 32) | np.concatenate(w_b_parts))
+
+            if cand_keys_parts:
+                q_keys = cand_keys_parts[0] if len(cand_keys_parts) == 1 else np.unique(np.concatenate(cand_keys_parts))
+                pos_s = np.searchsorted(pair_keys, q_keys)
+                in_bounds = pos_s < num_pairs
+                pos_c = np.where(in_bounds, pos_s, 0)
+                matched = in_bounds & (pair_keys[pos_c] == q_keys)
+                if matched.any():
+                    p_matched = orig_pair_indices[pos_c[matched]]
+                    keep_active = active_mask[p_matched]
+                    p_ids_b = p_matched[keep_active]
+                else:
+                    p_ids_b = np.empty(0, dtype=np.int32)
+            else:
+                p_ids_b = np.empty(0, dtype=np.int32)
+
+            if p_ids_b.size > 0:
+                ia_b = all_a[p_ids_b]
+                ib_b = all_b[p_ids_b]
+                if diag_acc is not None:
+                    diag_acc["spatial_candidate_pairs"] += int(p_ids_b.size)
+                    diag_acc["spatial_cands"] += int(p_ids_b.size) * b_len
+                    if p_ids_b.size > diag_acc["peak_batch"]:
+                        diag_acc["peak_batch"] = int(p_ids_b.size)
+                t_sw0 = time.perf_counter()
+                for k in range(b_start, b_end):
+                    if cancel_event is not None and cancel_event.is_set():
+                        budget_exceeded = True
+                        break
+                    lo_k = lo_all[:, k, :]
+                    hi_k = hi_all[:, k, :] + thresh_f32
+                    ub_k = unbounded_obj[:, k]
+                    keep_k = (
+                        (
+                            (lo_k[ia_b, 0] <= hi_k[ib_b, 0])
+                            & (lo_k[ib_b, 0] <= hi_k[ia_b, 0])
+                            & (lo_k[ia_b, 1] <= hi_k[ib_b, 1])
+                            & (lo_k[ib_b, 1] <= hi_k[ia_b, 1])
+                            & (lo_k[ia_b, 2] <= hi_k[ib_b, 2])
+                            & (lo_k[ib_b, 2] <= hi_k[ia_b, 2])
+                        )
+                        | ub_k[ia_b]
+                        | ub_k[ib_b]
+                    )
+                    if not keep_k.any():
+                        completed_intervals += 1
+                        continue
+                    ia_k = ia_b[keep_k]
+                    ib_k = ib_b[keep_k]
+                    p_ids = p_ids_b[keep_k]
+                    dt_k = float(dt_seconds[k])
+                    va0 = valid_mask[ia_k, k]
+                    va1 = valid_mask[ia_k, k + 1]
+                    vb0 = valid_mask[ib_k, k]
+                    vb1 = valid_mask[ib_k, k + 1]
+                    ep_k = va0 & vb0 & va1 & vb1
+                    if not ep_k.all():
+                        any_k = (va0 & vb0) | (va1 & vb1)
+                        pairs_with_invalid[p_ids[~ep_k]] = True
+                        pairs_ever_valid[p_ids[any_k]] = True
+                        for m in np.where((~ep_k) & any_k)[0]:
+                            existing_candidates.append(
+                                (int(p_ids[m]), global_interval_offset + k, 1, True)
+                            )
+                            if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                                budget_exceeded = True
+                                break
+                        if budget_exceeded:
+                            break
+                        valid_idx = np.where(ep_k)[0]
+                        ia_v = ia_k[valid_idx]
+                        ib_v = ib_k[valid_idx]
+                        p_v = p_ids[valid_idx]
+                    else:
+                        ia_v = ia_k
+                        ib_v = ib_k
+                        p_v = p_ids
+
+                    if ia_v.size > 0:
+                        r0_c = pos_km[ib_v, k, :] - pos_km[ia_v, k, :]
+                        r1_c = pos_km[ib_v, k + 1, :] - pos_km[ia_v, k + 1, :]
+                        v0_c = vel_km_s[ib_v, k, :] - vel_km_s[ia_v, k, :]
+                        v1_c = vel_km_s[ib_v, k + 1, :] - vel_km_s[ia_v, k + 1, :]
+                        d0_sq = np.sum(r0_c * r0_c, axis=1)
+                        d1_sq = np.sum(r1_c * r1_c, axis=1)
+                        min_d_sq_c = np.minimum(d0_sq, d1_sq)
+                        sp_sum0 = speed_all[ia_v, k] + speed_all[ib_v, k]
+                        sp_sum1 = speed_all[ia_v, k + 1] + speed_all[ib_v, k + 1]
+                        max_v_ub_c = np.maximum(sp_sum0, sp_sum1)
+                        r_min_c = np.minimum(r_min_obj_safe[ia_v, k], r_min_obj_safe[ib_v, k])
+                        orb_c = r_min_c >= R_EARTH_MIN_KM
+                        dv_c = np.sqrt(np.sum((v1_c - v0_c) ** 2, axis=1))
+                        d_approx = np.sqrt(min_d_sq_c)
+                        d_max_est = d_approx + 0.5 * max_v_ub_c * dt_k
+                        tidal_applicable = orb_c & (d_max_est <= 2000.0) & (
+                            r_min_c * r_min_c - 0.25 * d_max_est * d_max_est >= R_EARTH_MIN_KM * R_EARTH_MIN_KM
+                        )
+                        r_seg_min = np.where(
+                            tidal_applicable,
+                            np.sqrt(np.maximum(R_EARTH_MIN_KM * R_EARTH_MIN_KM, r_min_c * r_min_c - 0.25 * d_max_est * d_max_est)),
+                            R_EARTH_MIN_KM,
+                        )
+                        a_tidal = (
+                            1.5 * (2.0 * MU_EARTH_KM3_S2 / (r_seg_min ** 3)) * d_max_est
+                            + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
+                        )
+                        a_two_body = (
+                            1.25 * (2.0 * MU_EARTH_KM3_S2 / np.maximum(r_min_c, R_EARTH_MIN_KM) ** 2)
+                            + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
+                        )
+                        a_orb_c = np.where(
+                            tidal_applicable,
+                            np.minimum(a_tidal, a_two_body),
+                            np.where(orb_c, a_two_body, 0.05),
+                        )
+                        a_bound = np.where(
+                            orb_c,
+                            np.maximum(a_orb_c, 2.0 * dv_c / max(dt_k, 1e-6)),
+                            np.maximum(0.05, 4.0 * dv_c / max(dt_k, 1e-6)),
+                        )
+                        err_c = 0.125 * a_bound * (dt_k ** 2)
+                        dr_c = r1_c - r0_c
+                        dr_sq = np.sum(dr_c * dr_c, axis=1)
+                        dot_r0_dr = np.sum(r0_c * dr_c, axis=1)
+                        s = np.where(dr_sq > 1e-18, np.clip(-dot_r0_dr / np.maximum(dr_sq, 1e-18), 0.0, 1.0), 0.0)
+                        closest_lin = r0_c + s[:, None] * dr_c
+                        d_seg_sq = np.sum(closest_lin * closest_lin, axis=1)
+                        keep = (~orb_c) | (d_seg_sq <= (threshold_km + err_c) ** 2)
+                        if diag_acc is not None:
+                            diag_acc["swept_rejected"] += int(np.sum(~keep))
+                        for m in np.where(keep)[0]:
+                            existing_candidates.append(
+                                (int(p_v[m]), global_interval_offset + k, 0, False)
+                            )
+                            if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                                budget_exceeded = True
+                                break
+                        if budget_exceeded:
+                            break
+                    completed_intervals += 1
+                if diag_acc is not None:
+                    diag_acc["swept_interval_ms"] += (time.perf_counter() - t_sw0) * 1000.0
+                if budget_exceeded:
+                    break
+            else:
+                completed_intervals += b_len
+
+        evaluated_intervals_ref[0] += active_count * completed_intervals
+        if completed_intervals > 0:
+            pairs_with_evaluated_intervals |= active_mask
+        if not budget_exceeded:
+            fully_evaluated_pairs_in_window |= active_mask
+        return budget_exceeded
 
     if num_pairs > 25000 and num_objects <= 1500:
+        if diag_acc is not None:
+            diag_acc["actual_algorithm"] = "reference_aabb"
         all_a = pair_arr[:, 0]
         all_b = pair_arr[:, 1]
         both_valid_win = all_valid_obj[all_a] & all_valid_obj[all_b]
@@ -850,6 +1228,12 @@ def _broad_phase_screen_window(
             fully_evaluated_pairs_in_window |= active_mask
         return budget_exceeded
 
+    if diag_acc is not None and not diag_acc.get("actual_algorithm"):
+        diag_acc["actual_algorithm"] = "pair_batch"
+        if eff_mode == "reference" and num_pairs > 25000 and num_objects > 1500:
+            diag_acc["fallback_reason"] = "num_objects_gt_1500_for_reference_aabb"
+        elif eff_mode == "auto" and num_pairs <= 25000:
+            diag_acc["fallback_reason"] = "num_pairs_le_25000_auto_pair_batch"
     time_chunk = min(256, num_intervals)
     for p_start in range(0, num_pairs, pair_batch):
         if cancel_event is not None and cancel_event.is_set():
@@ -1078,6 +1462,7 @@ def _golden_section_refine(
     deadline_monotonic: float,
     cancel_event: Optional[threading.Event] = None,
     use_sgp4_batch: bool = False,
+    diag_extra: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[float], Optional[float], str, Optional[float]]:
     if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
         return None, None, "timeout", None
@@ -1241,6 +1626,7 @@ def _refine_candidate_intervals(
     deadline_monotonic: float,
     cancel_event: Optional[threading.Event] = None,
     use_sgp4_batch: bool = False,
+    diag_extra: Optional[Dict[str, Any]] = None,
 ) -> Tuple[
     List[ConjunctionEvent],
     int,
@@ -1719,6 +2105,11 @@ def _refine_candidate_intervals(
         warnings.append(f"{refinement_failures} candidate refinement(s) failed.")
     if unresolved_count > 0:
         warnings.append(f"{unresolved_count} candidate interval(s) could not be resolved.")
+    if diag_extra is not None:
+        diag_extra["refinement_evals_used"] = int(eval_counter[0])
+        diag_extra["refinement_eval_budget"] = int(max_evals)
+        diag_extra["refinement_budget_exhausted"] = bool(eval_counter[0] + 2 > max_evals)
+        diag_extra["invalid_refinement_states"] = int(refinement_failures)
     return events, subdivided_count, unresolved_count, refinement_failures, unresolved_pair_indices, warnings
 
 
@@ -1799,6 +2190,7 @@ def _runtime_config_signature() -> Tuple[Any, ...]:
         COLLISION_MAX_CANDIDATE_INTERVALS,
         COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING,
         COLLISION_MAX_STORED_EVENTS,
+        _get_broadphase_mode(),
     )
 
 
@@ -2187,6 +2579,36 @@ def _format_response_from_cached(
             "served_from_cache": served_from_cache,
         }
     )
+    if served_from_cache:
+        _record_diagnostics(
+            ScreeningDiagnostics(
+                algorithm_mode=_get_broadphase_mode(),
+                requested_algorithm=_get_broadphase_mode(),
+                actual_algorithm_used="cache_hit",
+                cache_hit=True,
+                interrupted=False,
+                failed=False,
+                fallback_reason="served_from_result_cache",
+                valid_objects=summary.selected_objects - summary.failed_objects,
+                unique_pairs=summary.eligible_pairs,
+                intervals_processed=0,
+                spatial_candidate_pairs=0,
+                spatial_candidate_pair_intervals=0,
+                swept_rejected_candidates=0,
+                refinement_candidates=summary.candidate_intervals,
+                distinct_events=summary.total_events_detected,
+                invalid_states=summary.failed_propagation_samples,
+                peak_candidate_batch=0,
+                propagation_ms=0.0,
+                radial_shell_ms=0.0,
+                spatial_index_ms=0.0,
+                spatial_query_ms=0.0,
+                swept_interval_ms=0.0,
+                refinement_ms=0.0,
+                dedup_ms=0.0,
+                total_ms=0.0,
+            )
+        )
     return CollisionScreenResponse(summary=updated_summary, events=updated_events)
 
 
@@ -2235,6 +2657,23 @@ def _run_screening_core(
     prop_warnings: List[str] = []
     failed_obj_indices = set(range(num_objects))
     total_failed_samples = 0
+    affected_obj_ids_seen: set = set()
+    affected_objects_map: Dict[int, Dict[str, Any]] = {}
+    first_invalid_ts: Optional[datetime] = None
+    last_invalid_ts: Optional[datetime] = None
+    diag_acc: Dict[str, Any] = {
+        "actual_algorithm": "",
+        "fallback_reason": None,
+        "propagation_ms": 0.0,
+        "radial_shell_ms": 0.0,
+        "spatial_index_ms": 0.0,
+        "spatial_query_ms": 0.0,
+        "swept_interval_ms": 0.0,
+        "spatial_candidate_pairs": 0.0,
+        "spatial_cands": 0.0,
+        "swept_rejected": 0.0,
+        "peak_batch": 0.0,
+    }
 
     w_start = 0
     w_step = max(1, window_t - 1)
@@ -2244,9 +2683,11 @@ def _run_screening_core(
             break
         w_end = min(w_start + window_t, num_times)
         window_times = coarse_times[w_start:w_end]
+        t_prop0 = time.perf_counter()
         pos_w, vel_w, valid_w, w_warns = _propagate_window(
             selected, window_times, evaluator=evaluator
         )
+        diag_acc["propagation_ms"] += (time.perf_counter() - t_prop0) * 1000.0
         for w in w_warns:
             if w not in prop_warnings and len(prop_warnings) < 25:
                 prop_warnings.append(w)
@@ -2257,8 +2698,43 @@ def _run_screening_core(
 
         if w_start == 0:
             total_failed_samples += int((~valid_w).sum())
+            invalid_slice = ~valid_w
+            slice_offset = 0
         else:
             total_failed_samples += int((~valid_w[:, 1:]).sum())
+            invalid_slice = ~valid_w[:, 1:]
+            slice_offset = 1
+
+        if invalid_slice.any():
+            bad_rows, bad_cols = np.where(invalid_slice)
+            for r_idx, c_idx in zip(bad_rows, bad_cols):
+                oi = int(r_idx)
+                ts_val = window_times[int(c_idx) + slice_offset]
+                if first_invalid_ts is None or ts_val < first_invalid_ts:
+                    first_invalid_ts = ts_val
+                if last_invalid_ts is None or ts_val > last_invalid_ts:
+                    last_invalid_ts = ts_val
+                affected_obj_ids_seen.add(oi)
+                if oi in affected_objects_map:
+                    rec_info = affected_objects_map[oi]
+                    rec_info["invalid_samples"] += 1
+                    if ts_val.isoformat() < rec_info["first_invalid_utc"]:
+                        rec_info["first_invalid_utc"] = ts_val.isoformat()
+                    if ts_val.isoformat() > rec_info["last_invalid_utc"]:
+                        rec_info["last_invalid_utc"] = ts_val.isoformat()
+                elif len(affected_objects_map) < 20:
+                    sat_rec = selected[oi]
+                    ts_iso = ts_val.isoformat()
+                    affected_objects_map[oi] = {
+                        "norad_cat_id": int(sat_rec.norad_cat_id),
+                        "object_name": sat_rec.object_name,
+                        "category": sat_rec.category.value,
+                        "source_category": sat_rec.source_category,
+                        "epoch": sat_rec.epoch,
+                        "invalid_samples": 1,
+                        "first_invalid_utc": ts_iso,
+                        "last_invalid_utc": ts_iso,
+                    }
 
         dt_w = np.array(
             [(window_times[k + 1] - window_times[k]).total_seconds() for k in range(len(window_times) - 1)],
@@ -2281,6 +2757,7 @@ def _run_screening_core(
             evaluated_intervals_ref,
             win_fully_evaluated,
             cancel_event=cancel_event,
+            diag_acc=diag_acc,
         )
         fully_evaluated_pairs &= win_fully_evaluated
         if hit:
@@ -2291,6 +2768,8 @@ def _run_screening_core(
         w_start += w_step
 
     active_eval = evaluator if evaluator is not None else _make_sgp4_pair_evaluator(selected)
+    refine_diag_extra: Dict[str, Any] = {}
+    t_ref0 = time.perf_counter()
     (
         raw_events,
         subdivided_count,
@@ -2311,14 +2790,19 @@ def _run_screening_core(
         deadline,
         cancel_event=cancel_event,
         use_sgp4_batch=(evaluator is None),
+        diag_extra=refine_diag_extra,
     )
+    refinement_ms = (time.perf_counter() - t_ref0) * 1000.0
 
+    t_ded0 = time.perf_counter()
     deduped_events = _deduplicate_and_sort_events(
         raw_events, pairs, selected, active_eval, step_seconds=step_seconds
     )
+    dedup_ms = (time.perf_counter() - t_ded0) * 1000.0
     total_events_detected = len(deduped_events)
     count_incomplete = broad_budget_hit or unresolved_count > 0 or refinement_failures > 0
-    if total_events_detected > COLLISION_MAX_STORED_EVENTS:
+    stored_capped = total_events_detected > COLLISION_MAX_STORED_EVENTS
+    if stored_capped:
         retained_events = deduped_events[:COLLISION_MAX_STORED_EVENTS]
         count_incomplete = True
     else:
@@ -2343,6 +2827,80 @@ def _run_screening_core(
     unprocessed_pairs = int(np.sum(unprocessed_mask))
     skipped_pairs = int(np.sum(skipped_mask))
     fully_screened_pairs = int(np.sum(fully_screened_mask))
+
+    completeness_reasons_list: List[str] = []
+    if broad_budget_hit:
+        completeness_reasons_list.append("broad_phase_budget_or_cancelled")
+    if unresolved_count > 0:
+        completeness_reasons_list.append("unresolved_intervals")
+    if refinement_failures > 0:
+        completeness_reasons_list.append("refinement_failures")
+    if unexamined_intervals > 0:
+        completeness_reasons_list.append("unexamined_intervals")
+    if unprocessed_pairs > 0:
+        completeness_reasons_list.append("unprocessed_pairs")
+    if partial_pairs > 0:
+        completeness_reasons_list.append("partial_pairs")
+    if skipped_pairs > 0:
+        completeness_reasons_list.append("skipped_pairs")
+    if missing_required_cat:
+        completeness_reasons_list.append("missing_required_category")
+    if stored_capped:
+        completeness_reasons_list.append("stored_events_capped")
+
+    exhausted_budgets_list: List[str] = []
+    if len(candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+        exhausted_budgets_list.append("candidate_intervals")
+    if refine_diag_extra.get("refinement_budget_exhausted"):
+        exhausted_budgets_list.append("refinement_evals")
+    if stored_capped:
+        exhausted_budgets_list.append("stored_events")
+    if time.monotonic() > deadline:
+        exhausted_budgets_list.append("screening_timeout")
+
+    req_alg = _get_broadphase_mode()
+    act_alg = str(diag_acc.get("actual_algorithm") or "none")
+    _record_diagnostics(
+        ScreeningDiagnostics(
+            algorithm_mode=act_alg,
+            requested_algorithm=req_alg,
+            actual_algorithm_used=act_alg,
+            cache_hit=False,
+            interrupted=broad_budget_hit or (cancel_event is not None and cancel_event.is_set()),
+            failed=False,
+            fallback_reason=diag_acc.get("fallback_reason"),
+            valid_objects=num_objects - len(failed_obj_indices),
+            unique_pairs=num_pairs,
+            intervals_processed=max(0, num_times - 1),
+            spatial_candidate_pairs=int(diag_acc["spatial_candidate_pairs"]),
+            spatial_candidate_pair_intervals=int(diag_acc["spatial_cands"]),
+            swept_rejected_candidates=int(diag_acc["swept_rejected"]),
+            refinement_candidates=len(candidates),
+            distinct_events=total_events_detected,
+            invalid_states=total_failed_samples,
+            peak_candidate_batch=int(diag_acc["peak_batch"]),
+            propagation_ms=round(float(diag_acc["propagation_ms"]), 3),
+            radial_shell_ms=round(float(diag_acc["radial_shell_ms"]), 3),
+            spatial_index_ms=round(float(diag_acc["spatial_index_ms"]), 3),
+            spatial_query_ms=round(float(diag_acc["spatial_query_ms"]), 3),
+            swept_interval_ms=round(float(diag_acc["swept_interval_ms"]), 3),
+            refinement_ms=round(refinement_ms, 3),
+            dedup_ms=round(dedup_ms, 3),
+            total_ms=round((time.perf_counter() - t0_wall) * 1000.0, 3),
+            invalid_coarse_states=total_failed_samples,
+            invalid_refinement_states=int(refine_diag_extra.get("invalid_refinement_states", refinement_failures)),
+            unique_affected_objects=len(affected_obj_ids_seen),
+            affected_objects_summary=tuple(affected_objects_map.values()),
+            first_invalid_timestamp_utc=first_invalid_ts.isoformat() if first_invalid_ts is not None else None,
+            last_invalid_timestamp_utc=last_invalid_ts.isoformat() if last_invalid_ts is not None else None,
+            refinement_evals_used=refine_diag_extra.get("refinement_evals_used"),
+            refinement_eval_budget=refine_diag_extra.get("refinement_eval_budget"),
+            candidate_budget_limit=COLLISION_MAX_CANDIDATE_INTERVALS,
+            stored_event_limit=COLLISION_MAX_STORED_EVENTS,
+            completeness_reasons=tuple(completeness_reasons_list),
+            exhausted_budgets=tuple(exhausted_budgets_list),
+        )
+    )
 
     if fully_screened_pairs == 0 and partial_pairs == 0 and num_pairs > 0:
         completeness = ScreeningCompleteness.FAILED
