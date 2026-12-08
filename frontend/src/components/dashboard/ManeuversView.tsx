@@ -62,6 +62,8 @@ export function ManeuversView() {
     latestScreening,
     setLatestScreening,
     setDatasetIdentity,
+    clockMode,
+    realtimeAnchorMs,
     backendReferenceTimeMs,
     conjunctionContext,
     setConjunctionContext,
@@ -370,7 +372,14 @@ export function ManeuversView() {
     setErrorMsg(null);
     setIsRescreeningSpacecraft(true);
     try {
-      const startIso = backendReferenceTimeMs ? new Date(backendReferenceTimeMs).toISOString() : undefined;
+      const startIso =
+        clockMode === 'realtime'
+          ? realtimeAnchorMs !== null
+            ? new Date().toISOString()
+            : undefined
+          : backendReferenceTimeMs
+            ? new Date(backendReferenceTimeMs).toISOString()
+            : undefined;
       const initialHorizon = Math.max(24, evalHorizonHours);
       let res = await fetchCollisionScreen({
         mode: 'satellites_vs_debris',

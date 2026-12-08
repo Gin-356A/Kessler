@@ -46,6 +46,7 @@ import {
   formatCategoryLabel,
   gcrsKmToEcefMeters,
   interpolateTrajectorySample,
+  resolveTrajectorySampleForClock,
   segmentTrajectoryForGlobe,
   toCesiumDegreesPoint,
 } from '@/lib/coordinates';
@@ -468,6 +469,9 @@ export function CesiumGlobe({
   const landingPointsRef = useRef<PointPrimitiveCollection | null>(null);
   const posByIdRef = useRef<Map<number, OrbitalPosition>>(new Map());
   const selectRef = useRef<(noradId: number | null) => void>(() => {});
+  const selectedNoradRef = useRef<number | null>(null);
+  const secondaryNoradRef = useRef<number | null>(null);
+  const setSecondaryRef = useRef<(noradId: number | null) => void>(() => {});
   const viewVariantRef = useRef<GlobeViewVariant>(viewVariant);
   const prevVariantRef = useRef<GlobeViewVariant>(viewVariant);
   const selectedCartesianRef = useRef<Cartesian3 | null>(null);
@@ -501,9 +505,15 @@ export function CesiumGlobe({
     subscribeLandingProgress,
   } = useMissionControl();
 
-  const effectivePlaybackTimeMs = clockMode === 'playback' ? simulationTimeMs : 0;
+  const effectivePlaybackTimeMs =
+    clockMode === 'playback' || clockMode === 'realtime' ? simulationTimeMs : 0;
+  const simulationTimeRef = useRef<number>(simulationTimeMs);
+  simulationTimeRef.current = simulationTimeMs;
 
   selectRef.current = selectSatellite;
+  selectedNoradRef.current = selectedNoradId;
+  secondaryNoradRef.current = secondaryNoradId;
+  setSecondaryRef.current = setSecondaryNoradId;
   viewVariantRef.current = viewVariant;
 
   useEffect(() => {
@@ -666,8 +676,20 @@ export function CesiumGlobe({
         if (picked && typeof picked === 'object' && 'primitive' in picked) {
           const prim = (picked as { primitive?: { id?: unknown } }).primitive;
           if (prim && typeof prim.id === 'number') {
-            selectRef.current(prim.id);
+            if (viewVariantRef.current === 'observatory' && prim.id === selectedNoradRef.current) {
+              selectRef.current(null);
+            } else {
+              selectRef.current(prim.id);
+            }
+            return;
           }
+        }
+        if (
+          viewVariantRef.current === 'observatory' &&
+          (selectedNoradRef.current !== null || secondaryNoradRef.current !== null)
+        ) {
+          selectRef.current(null);
+          setSecondaryRef.current(null);
         }
       }, ScreenSpaceEventType.LEFT_CLICK);
 
@@ -938,11 +960,11 @@ export function CesiumGlobe({
     if (!viewer || viewer.isDestroyed() || cameraPresetCounter === 0) return;
     viewer.camera.lookAtTransform(Matrix4.IDENTITY);
     viewer.camera.flyTo({
-      destination: getPresetCameraDestination(cameraPreset, simulationTimeMs),
+      destination: getPresetCameraDestination(cameraPreset, simulationTimeRef.current),
       duration: 0.9,
     });
     viewer.scene.requestRender();
-  }, [cameraPreset, cameraPresetCounter, simulationTimeMs]);
+  }, [cameraPreset, cameraPresetCounter]);
 
   // Landing 4-screen scroll-driven continuous Cesium scene:
   // Pre-allocated GPU primitives, C1 Catmull-Rom orbital spline, and frame-rate-independent damping loop
@@ -1230,10 +1252,12 @@ export function CesiumGlobe({
     const landingCatalogAlpha = viewVariant === 'landing' ? landingCatalogAlphaRef.current : 1;
     billboards.show = landingCatalogAlpha > 0.01;
 
-    const playbackOverride =
-      clockMode === 'playback' && trajectory && trajectory.norad_cat_id === selectedNoradId
-        ? interpolateTrajectorySample(trajectory.trajectory, effectivePlaybackTimeMs, trajectory.step_seconds)
-        : null;
+    const playbackOverride = resolveTrajectorySampleForClock(
+      trajectory,
+      selectedNoradId,
+      clockMode,
+      effectivePlaybackTimeMs,
+    );
 
     let selectedCartesian: Cartesian3 | null = null;
     let selectedGroundCartesian: Cartesian3 | null = null;
@@ -1608,7 +1632,7 @@ export function CesiumGlobe({
         className,
       )}
     >
-      <div ref={containerRef} className="h-full w-full" aria-label="Interactive 3D Earth visualization" />
+      <div ref={containerRef} className="absolute inset-0 h-full w-full" aria-label="Interactive 3D Earth visualization" />
 
       {viewVariant === 'observatory' && secondaryNoradId !== null ? (
         <div className="glass-popover absolute top-20 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 rounded-xl px-4 py-2 text-sm text-[#0B1220]">

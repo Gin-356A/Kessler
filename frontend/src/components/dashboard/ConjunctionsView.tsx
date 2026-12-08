@@ -54,6 +54,10 @@ import type {
 type RiskFilter = 'ALL' | 'HIGH_CRIT' | 'MODERATE' | 'LOW';
 type SortKey = 'risk' | 'tca' | 'miss' | 'speed';
 
+function isManeuverableEvent(ev: ConjunctionEvent): boolean {
+  return ev.object_a.category !== 'debris' || ev.object_b.category !== 'debris';
+}
+
 function riskTone(level: RiskLevel | undefined): 'rose' | 'coral' | 'amber' | 'periwinkle' | 'neutral' {
   if (level === 'CRITICAL') return 'rose';
   if (level === 'HIGH') return 'coral';
@@ -108,6 +112,8 @@ export function ConjunctionsView({
     setSecondaryNoradId,
     setActiveTab,
     triggerFlyTo,
+    clockMode,
+    realtimeAnchorMs,
     backendReferenceTimeMs,
     latestScreening,
     setLatestScreening,
@@ -131,6 +137,8 @@ export function ConjunctionsView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [inspectedEventId, setInspectedEventId] = useState<string | null>(conjunctionContext.eventId);
   const [riskFilter, setRiskFilter] = useState<RiskFilter>('ALL');
+  const [maneuverableOnly, setManeuverableOnly] = useState(false);
+  const [workloadRecoverable, setWorkloadRecoverable] = useState<'step_120' | 'satellites_vs_debris' | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>('risk');
   const [showNotice, setShowNotice] = useState(false);
   const [approachOffsetMin, setApproachOffsetMin] = useState<number>(0);
@@ -150,9 +158,13 @@ export function ConjunctionsView({
   const events = latestScreening?.events ?? [];
   const summary = latestScreening?.summary;
 
+  const maneuverableEvents = useMemo(() => events.filter(isManeuverableEvent), [events]);
+  const firstManeuverable = maneuverableEvents[0] ?? null;
+
   const inspectedEvent: ConjunctionEvent | undefined =
     events.find((e) => e.event_id === inspectedEventId) ??
     events.find((e) => e.event_id === conjunctionContext.eventId) ??
+    firstManeuverable ??
     events[0];
 
   const inspectedRisk: ConjunctionRiskAssessment | undefined = inspectedEvent
@@ -182,10 +194,13 @@ export function ConjunctionsView({
     enabled: Boolean(inspectedEvent),
   });
 
-  const handleRunScreening = async () => {
+  const handleRunScreening = async (override?: { mode?: ScreeningMode; coarseStepSeconds?: number }) => {
+    const effectiveMode = override?.mode ?? mode;
+    const effectiveStep = override?.coarseStepSeconds ?? coarseStepSeconds;
     setErrorMsg(null);
+    setWorkloadRecoverable(null);
     const parsedTarget = Number.parseInt(targetNoradInput, 10);
-    if (mode === 'single_vs_all' && (!Number.isFinite(parsedTarget) || parsedTarget <= 0)) {
+    if (effectiveMode === 'single_vs_all' && (!Number.isFinite(parsedTarget) || parsedTarget <= 0)) {
       setErrorMsg('Enter a valid positive Target NORAD ID for Single vs all screening.');
       setShowParameters(true);
       return;
@@ -193,40 +208,57 @@ export function ConjunctionsView({
 
     setIsRunning(true);
     try {
-      const startIso = backendReferenceTimeMs ? new Date(backendReferenceTimeMs).toISOString() : undefined;
+      const startIso =
+        clockMode === 'realtime'
+          ? realtimeAnchorMs !== null
+            ? new Date().toISOString()
+            : undefined
+          : backendReferenceTimeMs
+            ? new Date(backendReferenceTimeMs).toISOString()
+            : undefined;
       const res = await fetchCollisionScreen({
-        mode,
+        mode: effectiveMode,
         startTime: startIso,
         horizonHours,
         thresholdKm,
-        coarseStepSeconds,
-        targetNoradId: mode === 'single_vs_all' ? parsedTarget : undefined,
-        limit: 100,
+        coarseStepSeconds: effectiveStep,
+        targetNoradId: effectiveMode === 'single_vs_all' ? parsedTarget : undefined,
+        limit: effectiveMode === 'all_pairs' ? 1000 : 250,
       });
       setLatestScreening(res);
       setDatasetIdentity(res.summary.dataset_id);
-      setInspectedEventId(res.events[0]?.event_id ?? null);
+      setManeuverableOnly(false);
+      const firstMan = res.events.find(isManeuverableEvent);
+      setInspectedEventId(firstMan?.event_id ?? res.events[0]?.event_id ?? null);
 
       if (res.events.length > 0) {
         setIsAssessingRisk(true);
         try {
-          const allIds = res.events.map((e) => e.event_id);
+          const allIds = [
+            ...res.events.filter(isManeuverableEvent),
+            ...res.events.filter((e) => !isManeuverableEvent(e)),
+          ].map((e) => e.event_id);
           for (let i = 0; i < allIds.length; i += 100) {
             const batchIds = allIds.slice(i, i + 100);
-            const riskRes = await assessConjunctionRisk({
-              conjunctionEventIds: batchIds,
-              referenceTimeUtc: res.summary.evaluation_reference_time_utc,
-            });
-            mergeRiskAssessments(riskRes.assessments);
+            try {
+              const riskRes = await assessConjunctionRisk({
+                conjunctionEventIds: batchIds,
+                referenceTimeUtc: res.summary.evaluation_reference_time_utc,
+              });
+              mergeRiskAssessments(riskRes.assessments);
+            } catch {
+              // Skip any chunk whose events fell out of server evidence capacity
+            }
           }
-        } catch {
-          // Retain predicted close approaches cleanly if batch heuristic scoring fails
         } finally {
           setIsAssessingRisk(false);
         }
       }
     } catch (err) {
       if (err instanceof KesslerApiError) {
+        if (err.status === 422 && effectiveMode === 'all_pairs') {
+          setWorkloadRecoverable(effectiveStep < 120 ? 'step_120' : 'satellites_vs_debris');
+        }
         setErrorMsg(
           err.isRateLimited
             ? `Screening capacity busy (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before re-running.`
@@ -273,6 +305,7 @@ export function ConjunctionsView({
 
   const filteredAndSortedEvents = useMemo(() => {
     const filtered = events.filter((ev) => {
+      if (maneuverableOnly && !isManeuverableEvent(ev)) return false;
       if (riskFilter === 'ALL') return true;
       const level = latestRiskByEventId[ev.event_id]?.risk_classification;
       if (riskFilter === 'HIGH_CRIT') return level === 'CRITICAL' || level === 'HIGH';
@@ -291,7 +324,7 @@ export function ConjunctionsView({
       return a.minimum_separation_km - b.minimum_separation_km;
     });
     return list;
-  }, [events, latestRiskByEventId, riskFilter, sortBy]);
+  }, [events, latestRiskByEventId, maneuverableOnly, riskFilter, sortBy]);
 
   const timelineScatterData = useMemo(
     () =>
@@ -380,7 +413,7 @@ export function ConjunctionsView({
                 <Info className="h-4 w-4" aria-hidden="true" />
                 <span>Risk methodology</span>
               </Button>
-              <Button variant="primary" size="md" onClick={handleRunScreening} disabled={isRunning}>
+              <Button variant="primary" size="md" onClick={() => void handleRunScreening()} disabled={isRunning}>
                 <Play className="h-4 w-4" aria-hidden="true" />
                 <span>{isRunning ? 'Screening...' : 'Run screening'}</span>
               </Button>
@@ -494,6 +527,11 @@ export function ConjunctionsView({
               <Badge tone={summary.completeness === 'complete' ? 'mint' : 'amber'}>
                 Screening {summary.completeness} ({summary.fully_screened_pairs}/{summary.eligible_pairs} pairs)
               </Badge>
+              {events.length > 0 ? (
+                <Badge tone={maneuverableEvents.length > 0 ? 'mint' : 'amber'}>
+                  {maneuverableEvents.length} maneuverable
+                </Badge>
+              ) : null}
               {summary.is_truncated ? <Badge tone="amber">Output truncated</Badge> : null}
               <Badge tone="neutral">Dataset {summary.dataset_id.slice(0, 8)}</Badge>
             </div>
@@ -502,10 +540,40 @@ export function ConjunctionsView({
           {errorMsg ? (
             <div
               role="alert"
-              className="flex items-start gap-2.5 border-l-2 border-l-[#C81E4B] bg-[#FFF1F4] p-3.5 text-base text-[#C81E4B] rounded-r-xl"
+              className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-l-[#C81E4B] bg-[#FFF1F4] p-3.5 text-base text-[#C81E4B] rounded-r-xl"
             >
-              <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{errorMsg}</span>
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{errorMsg}</span>
+              </div>
+              {workloadRecoverable ? (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {workloadRecoverable === 'step_120' ? (
+                    <Button
+                      size="sm"
+                      variant="default"
+                      disabled={isRunning}
+                      onClick={() => {
+                        setCoarseStepSeconds(120);
+                        void handleRunScreening({ coarseStepSeconds: 120 });
+                      }}
+                    >
+                      Retry with 120 s step
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="ink"
+                    disabled={isRunning}
+                    onClick={() => {
+                      setMode('satellites_vs_debris');
+                      void handleRunScreening({ mode: 'satellites_vs_debris' });
+                    }}
+                  >
+                    Switch to Satellites vs debris
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </section>
@@ -609,30 +677,55 @@ export function ConjunctionsView({
               {inspectedEvent ? (
                 <div className="p-5 md:p-6 space-y-6">
                   <div className="flex flex-wrap gap-2.5 border-b border-[#0B1220]/12 pb-5">
-                    {(() => {
-                      const canPlan =
-                        inspectedEvent.object_a.category !== 'debris' ||
-                        inspectedEvent.object_b.category !== 'debris';
-                      return (
+                    {isManeuverableEvent(inspectedEvent) ? (
+                      <Button
+                        size="sm"
+                        variant="ink"
+                        title="Open avoidance maneuver planner"
+                        onClick={() => {
+                          bindEvent(inspectedEvent);
+                          setActiveTab('maneuvers');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                      >
+                        Plan maneuver
+                      </Button>
+                    ) : (
+                      <>
                         <Button
                           size="sm"
                           variant="ink"
-                          disabled={!canPlan}
-                          title={
-                            canPlan
-                              ? 'Open avoidance maneuver planner'
-                              : 'Debris-on-debris pairs cannot perform thruster avoidance burns'
-                          }
-                          onClick={() => {
-                            bindEvent(inspectedEvent);
-                            setActiveTab('maneuvers');
-                            window.scrollTo({ top: 0, behavior: 'smooth' });
-                          }}
+                          disabled
+                          title="Debris-on-debris pairs cannot perform thruster avoidance burns"
                         >
-                          {canPlan ? 'Plan maneuver' : 'Passive (debris pair)'}
+                          Passive (debris pair)
                         </Button>
-                      );
-                    })()}
+                        {firstManeuverable ? (
+                          <Button
+                            size="sm"
+                            variant="default"
+                            onClick={() => {
+                              setInspectedEventId(firstManeuverable.event_id);
+                              setApproachOffsetMin(0);
+                            }}
+                          >
+                            Jump to maneuverable pair
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="default"
+                            disabled={isRunning}
+                            onClick={() => {
+                              setMode('satellites_vs_debris');
+                              void handleRunScreening({ mode: 'satellites_vs_debris' });
+                            }}
+                          >
+                            Screen satellites vs debris
+                          </Button>
+                        )}
+                      </>
+                    )}
                     <Button
                       size="sm"
                       variant="default"
@@ -884,18 +977,54 @@ export function ConjunctionsView({
                     ))}
                   </div>
 
-                  <Select
-                    aria-label="Sort conjunction events"
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as SortKey)}
-                    className="text-base"
-                  >
-                    <option value="risk">Order: Risk score</option>
-                    <option value="tca">Order: Time to closest approach</option>
-                    <option value="miss">Order: Miss distance</option>
-                    <option value="speed">Order: Closing velocity</option>
-                  </Select>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      aria-pressed={maneuverableOnly}
+                      onClick={() => setManeuverableOnly((v) => !v)}
+                      className={cn(
+                        'glass-control-item min-h-12 h-12 px-4 text-base rounded-[14px] border border-[#0B1220]/14 cursor-pointer',
+                        maneuverableOnly ? 'glass-active-pill text-[#0B1220] font-semibold' : 'bg-[#FFFFFF]/80 text-[#3B4558] hover:text-[#0B1220]',
+                      )}
+                    >
+                      Maneuverable ({maneuverableEvents.length})
+                    </button>
+
+                    <Select
+                      aria-label="Sort conjunction events"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as SortKey)}
+                      className="text-base"
+                    >
+                      <option value="risk">Order: Risk score</option>
+                      <option value="tca">Order: Time to closest approach</option>
+                      <option value="miss">Order: Miss distance</option>
+                      <option value="speed">Order: Closing velocity</option>
+                    </Select>
+                  </div>
                 </div>
+
+                {events.length > 0 && maneuverableEvents.length === 0 ? (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#946200]/25 bg-[#FEF7E6] px-4 py-3 text-sm text-[#946200]"
+                  >
+                    <span>
+                      All {events.length} returned pairs are debris-on-debris (passive). Switch mode to screen maneuverable spacecraft pairs.
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ink"
+                      disabled={isRunning}
+                      onClick={() => {
+                        setMode('satellites_vs_debris');
+                        void handleRunScreening({ mode: 'satellites_vs_debris' });
+                      }}
+                    >
+                      Screen satellites vs debris
+                    </Button>
+                  </div>
+                ) : null}
 
                 {/* Ordered columns: Risk -> Time to approach -> Miss distance -> Pair detail */}
                 <div
@@ -914,7 +1043,25 @@ export function ConjunctionsView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#0B1220]/10">
-                      {filteredAndSortedEvents.map((ev) => {
+                      {filteredAndSortedEvents.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="py-8 text-center text-base text-[#3B4558]">
+                            <div className="inline-flex flex-wrap items-center justify-center gap-3">
+                              <span>No events match the active filters.</span>
+                              <Button
+                                size="sm"
+                                variant="default"
+                                onClick={() => {
+                                  setRiskFilter('ALL');
+                                  setManeuverableOnly(false);
+                                }}
+                              >
+                                Reset filters
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : filteredAndSortedEvents.map((ev) => {
                         const risk = latestRiskByEventId[ev.event_id];
                         const isSelected = inspectedEvent?.event_id === ev.event_id;
                         return (
@@ -983,7 +1130,7 @@ export function ConjunctionsView({
                                   </div>
                                 </div>
 
-                                {ev.object_a.category !== 'debris' || ev.object_b.category !== 'debris' ? (
+                                {isManeuverableEvent(ev) ? (
                                   <Button
                                     size="sm"
                                     variant="ghost"

@@ -86,18 +86,25 @@ export function useOrbitPositionsQuery(params: {
     retry: shouldRetry,
     refetchInterval: params.realtimePoll ? 30000 : false,
     refetchIntervalInBackground: false,
-    staleTime: 20000,
+    staleTime: params.realtimePoll ? 5000 : 20000,
     placeholderData: (prev) => prev,
   });
 }
 
-export function useSingleOrbitPositionQuery(noradId: number | null, at?: string | null) {
+export function useSingleOrbitPositionQuery(
+  noradId: number | null,
+  at?: string | null,
+  realtimePoll = false,
+) {
   return useQuery({
     queryKey: kesslerQueryKeys.singlePosition(noradId, at),
     queryFn: ({ signal }) => fetchSingleOrbitPosition(noradId as number, at, signal),
     enabled: noradId !== null,
     retry: shouldRetry,
-    staleTime: 15000,
+    refetchInterval: realtimePoll ? 30000 : false,
+    refetchIntervalInBackground: false,
+    staleTime: realtimePoll ? 5000 : 15000,
+    placeholderData: (prev) => prev,
   });
 }
 

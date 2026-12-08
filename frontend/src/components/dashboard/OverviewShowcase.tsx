@@ -72,6 +72,8 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
     rightPanelOpen,
     setRightPanelOpen,
     selectedNoradId,
+    secondaryNoradId,
+    clearSelection,
     triggerFlyTo,
     triggerCameraReset,
     cameraPreset,
@@ -160,7 +162,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
             <Button
               size="sm"
               variant={mobileSheet === 'telemetry' || rightPanelOpen ? 'activeGlassStandalone' : 'glass'}
-              className="lg:hidden rounded-[14px] shadow-sm"
+              className="rounded-[14px] shadow-sm"
               onClick={() => {
                 const opening = !(mobileSheet === 'telemetry' || (mobileSheet !== 'catalog' && rightPanelOpen));
                 setMobileSheet(opening ? 'telemetry' : 'none');
@@ -169,6 +171,23 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
             >
               <Crosshair className="h-4 w-4" aria-hidden="true" />
               <span>Inspector</span>
+            </Button>
+          ) : null}
+
+          {selectedNoradId !== null || secondaryNoradId !== null ? (
+            <Button
+              size="sm"
+              variant="glass"
+              onClick={() => {
+                setMobileSheet('none');
+                clearSelection();
+              }}
+              aria-label="Unselect object"
+              title="Unselect current object so nothing is selected (Esc)"
+              className="rounded-[14px] shadow-sm"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+              <span>Unselect</span>
             </Button>
           ) : null}
 
@@ -382,7 +401,7 @@ export function OverviewShowcase(props: OverviewShowcaseProps) {
           }}
         />
 
-        <ClockControlsBar offlineMode={props.offlineMode} />
+        {selectedNoradId !== null ? <ClockControlsBar offlineMode={props.offlineMode} /> : null}
       </div>
     </div>
   );

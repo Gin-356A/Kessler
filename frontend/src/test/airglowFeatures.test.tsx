@@ -376,7 +376,7 @@ describe('Airglow redesign interactive features', () => {
     expect(screen.getByText('At TCA (0 min)')).toBeInTheDocument();
   });
 
-  it('transitions smoothly between LandingView CTA and TopNavBar Replay intro button', () => {
+  it('transitions smoothly between TopNavBar Intro/logo navigation and LandingView CTA', () => {
     function NavHarness() {
       const ctx = useMissionControl();
       return (
@@ -422,15 +422,18 @@ describe('Airglow redesign interactive features', () => {
 
     renderWithProvider(<NavHarness />);
 
+    expect(screen.getByTestId('nav-active-tab')).toHaveTextContent('earth-orbit');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Intro' }));
     expect(screen.getByTestId('nav-active-tab')).toHaveTextContent('landing');
     expect(screen.getByText('10 February 2009.')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Simulate scroll' }));
     fireEvent.click(screen.getByRole('button', { name: 'Enter orbital picture' }));
     expect(screen.getByTestId('nav-active-tab')).toHaveTextContent('earth-orbit');
+    expect(screen.getByTestId('landing-ref-readout')).toHaveTextContent('0.65');
 
-    fireEvent.click(screen.getByRole('button', { name: /More/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Replay intro/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Kessler/i }));
     expect(screen.getByTestId('nav-active-tab')).toHaveTextContent('landing');
     expect(screen.getByTestId('landing-ref-readout')).toHaveTextContent('0');
   });
@@ -670,7 +673,12 @@ describe('Airglow redesign interactive features', () => {
 
     renderWithProvider(<ViewAndRecoveryHarness />);
 
-    // View popover starts closed; ClockControlsBar keeps only time controls
+    // View popover starts closed; clock controls stay hidden when nothing is selected
+    expect(screen.queryByRole('button', { name: 'Real-time' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Fixed demo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Playback' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Unselect object' })).not.toBeInTheDocument();
+
     expect(screen.queryByRole('dialog', { name: 'Earth view settings' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'View' }));
     const viewDialog = screen.getByRole('dialog', { name: 'Earth view settings' });
@@ -680,11 +688,32 @@ describe('Airglow redesign interactive features', () => {
     expect(screen.getByLabelText('Map imagery layer')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reset globe view' })).toBeInTheDocument();
 
-    // Missing NORAD recovery flow
+    // Missing NORAD recovery flow + ClockControlsBar + explicit Unselect
     fireEvent.click(screen.getByRole('button', { name: 'Select missing NORAD' }));
     expect(screen.getByText(/NORAD #999999 is not present in the current catalog/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Real-time' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Fixed demo' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Playback' })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: 'Select ISS (#25544)' }));
     expect(screen.getByTestId('selected-norad')).toHaveTextContent('25544');
+
+    // Catalog row re-click unselects so nothing is selected and clock bar hides
+    fireEvent.click(screen.getByRole('button', { name: /Objects/i }));
+    fireEvent.click(screen.getByRole('button', { name: /ISS \(ZARYA\)/i }));
+    expect(screen.getByTestId('selected-norad')).toHaveTextContent('none');
+    expect(screen.queryByRole('button', { name: 'Real-time' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Unselect object' })).not.toBeInTheDocument();
+
+    // Re-selecting ISS shows Unselect buttons; clicking Unselect clears everything
+    fireEvent.click(screen.getByRole('button', { name: /ISS \(ZARYA\)/i }));
+    expect(screen.getByTestId('selected-norad')).toHaveTextContent('25544');
+    expect(screen.getAllByRole('button', { name: 'Unselect object' }).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Unselect object' })[0]!);
+    expect(screen.getByTestId('selected-norad')).toHaveTextContent('none');
+    expect(screen.queryByRole('button', { name: 'Real-time' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Fixed demo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Playback' })).not.toBeInTheDocument();
   });
 
   it('renders NASA SVS 5258 muted opening video stage before LandingView scroll sections', () => {
@@ -700,16 +729,19 @@ describe('Airglow redesign interactive features', () => {
 
     const videoStage = document.getElementById('landing-video-stage');
     expect(videoStage).toBeInTheDocument();
+    const videoEl = videoStage?.querySelector('video');
+    expect(videoEl).toBeInTheDocument();
+    expect(videoEl).toHaveAttribute('loop');
     const videoSource = videoStage?.querySelector('video source');
     expect(videoSource).toHaveAttribute('src', '/media/all_trackable_1080p60.mp4');
-    expect(screen.getByText(/Video: NASA's Scientific Visualization Studio/i)).toBeInTheDocument();
-    expect(videoStage?.querySelectorAll('button')).toHaveLength(0);
-    expect(screen.queryByRole('button', { name: 'Skip intro' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/NASA's Scientific Visualization Studio/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Pause video' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Play video' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Skip video' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip to app' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Still view/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Jump to scene/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(videoStage?.querySelectorAll('button')).toHaveLength(0);
 
     expect(
       screen.getAllByText('Thousands of objects circle the Earth at more than 7 kilometres a second.').length,

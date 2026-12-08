@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Command, Compass, Copy, Layers, Search } from 'lucide-react';
+import { Check, Command, Compass, Copy, Layers, Search, X } from 'lucide-react';
 import { Badge, Button, Input } from '@/components/ui/primitives';
 import { formatCategoryLabel } from '@/lib/coordinates';
 import { closeModalDialog, isDialogBackdropClick, openModalDialog } from '@/lib/dialog';
@@ -21,7 +21,10 @@ export function CommandPalette({ satellites = [] }: { satellites?: readonly Sate
     commandPaletteOpen,
     setCommandPaletteOpen,
     setActiveTab,
+    selectedNoradId,
+    secondaryNoradId,
     selectSatellite,
+    clearSelection,
     triggerFlyTo,
     globeLighting,
     setGlobeLighting,
@@ -223,6 +226,17 @@ export function CommandPalette({ satellites = [] }: { satellites?: readonly Sate
                   {copied ? <Check className="h-4 w-4 text-[#0B1220]" aria-hidden="true" /> : <Copy className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />}
                   <span>{copied ? 'Link copied' : 'Copy view link'}</span>
                 </Button>
+                {selectedNoradId !== null || secondaryNoradId !== null ? (
+                  <Button
+                    size="sm"
+                    variant="default"
+                    onClick={() => closeAndRun(clearSelection)}
+                    aria-label="Unselect object"
+                  >
+                    <X className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
+                    <span>Unselect object</span>
+                  </Button>
+                ) : null}
               </div>
             </div>
           </div>

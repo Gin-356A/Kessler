@@ -58,25 +58,61 @@ describe('API client and mission control state', () => {
     await expect(apiFetchJson('/api/satellites/summary')).rejects.toBeInstanceOf(KesslerApiError);
   });
 
-  it('enforces fixed demonstration reference time and category/selection transitions', () => {
+  it('enforces fixed demonstration reference time, allows switching to Real-time, and preserves snapshot timestamp', () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <MissionControlProvider>{children}</MissionControlProvider>
     );
     const { result } = renderHook(() => useMissionControl(), { wrapper });
 
     act(() => {
-      result.current.syncBackendReferenceTime('2026-11-28T06:30:00Z', 'demonstration', true);
+      result.current.syncBackendReferenceTime('2026-11-28T06:30:00Z', 'fixed_demo', true);
+    });
+    expect(result.current.clockMode).toBe('demonstration');
+    expect(result.current.simulationTimeMs).toBe(Date.parse('2026-11-28T06:30:00Z'));
+
+    // Switching explicitly to Real-time sets live anchor and must not be snapped back by cached responses
+    act(() => {
+      result.current.setClockMode('realtime');
+    });
+    expect(result.current.clockMode).toBe('realtime');
+    expect(result.current.realtimeAnchorMs).not.toBeNull();
+
+    act(() => {
+      result.current.syncBackendReferenceTime('2026-11-28T06:30:00Z', 'fixed_demo', true);
+    });
+    expect(result.current.clockMode).toBe('realtime');
+
+    // Switching back to Fixed demo restores the preserved reference snapshot timestamp
+    act(() => {
+      result.current.setClockMode('demonstration');
     });
     expect(result.current.clockMode).toBe('demonstration');
     expect(result.current.simulationTimeMs).toBe(Date.parse('2026-11-28T06:30:00Z'));
 
     act(() => {
       result.current.toggleCategory('debris');
-      result.current.selectSatellite(null);
+      result.current.selectSatellite(25544);
+      result.current.setSecondaryNoradId(34001);
+      result.current.setPlaybackWindow({
+        startMs: Date.parse('2026-11-28T06:30:00Z'),
+        endMs: Date.parse('2026-11-28T10:30:00Z'),
+        noradId: 25544,
+      });
+      result.current.setClockMode('playback');
+    });
+    expect(result.current.selectedNoradId).toBe(25544);
+    expect(result.current.secondaryNoradId).toBe(34001);
+    expect(result.current.clockMode).toBe('playback');
+
+    act(() => {
+      result.current.clearSelection();
     });
     expect(result.current.categoryVisibility.debris).toBe(false);
     expect(result.current.selectedNoradId).toBeNull();
+    expect(result.current.secondaryNoradId).toBeNull();
     expect(result.current.trackSelected).toBe(false);
+    expect(result.current.isPlaying).toBe(false);
+    expect(result.current.clockMode).toBe('demonstration');
   });
 
   it('omits target_norad_id unless screening mode is single_vs_all and serializes POST JSON', async () => {
@@ -149,17 +185,22 @@ describe('API client and mission control state', () => {
     expect(result.current.trackSelected).toBe(false);
   });
 
-  it('starts on landing with null selection by default and bypasses landing when ?norad= is supplied', () => {
+  it('starts on earth-orbit with null selection by default and opens separate Intro page on ?tab=landing', () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <MissionControlProvider>{children}</MissionControlProvider>
     );
 
     window.history.replaceState(null, '', '/');
     const defaultRender = renderHook(() => useMissionControl(), { wrapper });
-    expect(defaultRender.result.current.activeTab).toBe('landing');
+    expect(defaultRender.result.current.activeTab).toBe('earth-orbit');
     expect(defaultRender.result.current.selectedNoradId).toBeNull();
     expect(defaultRender.result.current.globeLighting).toBe(false);
     defaultRender.unmount();
+
+    window.history.replaceState(null, '', '/?tab=landing');
+    const landingRender = renderHook(() => useMissionControl(), { wrapper });
+    expect(landingRender.result.current.activeTab).toBe('landing');
+    landingRender.unmount();
 
     window.history.replaceState(null, '', '/?norad=25544');
     const deepLinkRender = renderHook(() => useMissionControl(), { wrapper });

@@ -1417,3 +1417,74 @@ class TestStep3COptimizationAndStress:
                 _, warns_by_cat, origins_by_cat, _, _ = satellite_service.capture_dataset_snapshot_with_token()
             assert origins_by_cat[SatelliteCategory.ISS] == satellite_service.DataSourceStatus.LIVE
             assert warns_by_cat[SatelliteCategory.ISS] == ["fresh-synced-warning"]
+
+    def test_low_orbit_120s_step_radial_bound_and_spacecraft_priority(self):
+        # 1) Circular 350 km LEO objects moving purely tangentially at 120s coarse step
+        # must remain inside the orbital domain (r_dot == 0), avoiding false broad-phase floods.
+        omega = 7.7 / 6721.0
+        recs_leo = [
+            _make_record(91000, SatelliteCategory.ISS, "LEO-ISS"),
+            _make_record(91001, SatelliteCategory.STARLINK, "LEO-STAR-1"),
+            _make_record(91002, SatelliteCategory.DEBRIS, "LEO-DEB-1"),
+        ]
+        phases = [0.0, 0.8, 1.6]
+        eval_leo = _make_analytical_evaluator([
+            lambda t, phi=ph: (
+                np.array([6721.0 * math.cos(omega * t + phi), 6721.0 * math.sin(omega * t + phi), 0.0]),
+                np.array([-7.7 * math.sin(omega * t + phi), 7.7 * math.cos(omega * t + phi), 0.0]),
+                True,
+            )
+            for ph in phases
+        ])
+        with patch.object(satellite_service, "capture_dataset_snapshot", return_value=(
+            {SatelliteCategory.ISS: [recs_leo[0]], SatelliteCategory.STARLINK: [recs_leo[1]], SatelliteCategory.DEBRIS: [recs_leo[2]]},
+            {c: [] for c in SatelliteCategory},
+            {c: satellite_service.DataSourceStatus.DEMONSTRATION for c in SatelliteCategory},
+            True,
+        )):
+            res_120 = collision_service.screen_collisions(
+                mode=ScreeningMode.ALL_PAIRS,
+                start_time=BASE_TIME,
+                horizon_hours=600.0 / 3600.0,
+                step_seconds=120,
+                threshold_km=25.0,
+                evaluator=eval_leo,
+            )
+        assert res_120.summary.completeness == ScreeningCompleteness.COMPLETE
+        assert res_120.summary.candidate_intervals == 0
+        assert res_120.summary.total_events_detected == 0
+
+        # 2) Under tight refinement budget, active spacecraft pairs are refined before debris-debris pairs.
+        debris_recs = [_make_record(92000 + i, SatelliteCategory.DEBRIS, f"DEB-{i}") for i in range(5)]
+        iss_rec = _make_record(92999, SatelliteCategory.ISS, "PRIORITY-ISS")
+        fns = [
+            lambda t: (np.array([7000.0 + 7.5 * (t - 25.0), 0.0, 0.0]), np.array([7.5, 0.0, 0.0]), True),
+            lambda t: (np.array([7000.0 - 7.5 * (t - 25.0), 1.0, 0.0]), np.array([-7.5, 0.0, 0.0]), True),
+            lambda t: (np.array([7150.0 + 7.5 * (t - 35.0), 0.0, 0.0]), np.array([7.5, 0.0, 0.0]), True),
+            lambda t: (np.array([7150.0 - 7.5 * (t - 35.0), 1.0, 0.0]), np.array([-7.5, 0.0, 0.0]), True),
+            lambda t: (np.array([8200.0 - 7.5 * (t - 45.0), 1.2, 0.0]), np.array([-7.5, 0.0, 0.0]), True),
+            lambda t: (np.array([8200.0 + 7.5 * (t - 45.0), 0.0, 0.0]), np.array([7.5, 0.0, 0.0]), True),
+        ]
+        with patch.object(satellite_service, "capture_dataset_snapshot", return_value=(
+            {SatelliteCategory.ISS: [iss_rec], SatelliteCategory.STARLINK: [], SatelliteCategory.DEBRIS: debris_recs},
+            {c: [] for c in SatelliteCategory},
+            {c: satellite_service.DataSourceStatus.DEMONSTRATION for c in SatelliteCategory},
+            True,
+        )):
+            with patch.object(collision_service, "COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING", 120):
+                res_pri = collision_service.screen_collisions(
+                    mode=ScreeningMode.ALL_PAIRS,
+                    start_time=BASE_TIME,
+                    horizon_hours=60.0 / 3600.0,
+                    step_seconds=60,
+                    threshold_km=25.0,
+                    evaluator=_make_analytical_evaluator(fns),
+                )
+        maneuverable = [
+            e for e in res_pri.events
+            if e.object_a.category != SatelliteCategory.DEBRIS or e.object_b.category != SatelliteCategory.DEBRIS
+        ]
+        assert len(maneuverable) == 1
+        assert maneuverable[0].object_a.object_name == "DEB-4"
+        assert maneuverable[0].object_b.object_name == "PRIORITY-ISS"
+        assert res_pri.summary.unresolved_intervals >= 1

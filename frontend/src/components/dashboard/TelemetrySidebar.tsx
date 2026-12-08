@@ -28,8 +28,8 @@ import {
   computeEstimatedApsisKm,
   formatCategoryLabel,
   formatUtcTimestamp,
-  interpolateTrajectorySample,
   isValidGeographicPosition,
+  resolveTrajectorySampleForClock,
 } from '@/lib/coordinates';
 import { cn } from '@/lib/utils';
 import {
@@ -75,6 +75,7 @@ export function TelemetrySidebar({
     setRightPanelOpen,
     selectedNoradId,
     selectSatellite,
+    clearSelection,
     clockMode,
     simulationTimeMs,
     seekSimulationTime,
@@ -89,12 +90,10 @@ export function TelemetrySidebar({
   const prefersReduced = useReducedMotion();
   const activeSingleOrBatch = singlePosition ?? batchPosition;
 
-  const playbackSample = useMemo(() => {
-    if (clockMode !== 'playback' || !trajectory || trajectory.norad_cat_id !== selectedNoradId) {
-      return null;
-    }
-    return interpolateTrajectorySample(trajectory.trajectory, simulationTimeMs, trajectory.step_seconds);
-  }, [clockMode, trajectory, selectedNoradId, simulationTimeMs]);
+  const playbackSample = useMemo(
+    () => resolveTrajectorySampleForClock(trajectory, selectedNoradId, clockMode, simulationTimeMs),
+    [clockMode, trajectory, selectedNoradId, simulationTimeMs],
+  );
 
   const effectiveGeo = playbackSample?.geographic ?? activeSingleOrBatch?.geographic ?? null;
   const geoValid = isValidGeographicPosition(effectiveGeo);
@@ -148,7 +147,10 @@ export function TelemetrySidebar({
   }, [chartData, simulationTimeMs]);
 
   const playbackChartTime =
-    clockMode === 'playback' && chartData[activeChartIdx] ? chartData[activeChartIdx]!.time : null;
+    (clockMode === 'playback' || (clockMode === 'realtime' && playbackSample !== null)) &&
+    chartData[activeChartIdx]
+      ? chartData[activeChartIdx]!.time
+      : null;
 
   const elementAgeDays =
     activeSingleOrBatch?.orbital_element_age_seconds !== null &&
@@ -196,7 +198,7 @@ export function TelemetrySidebar({
         'glass-panel-dense pointer-events-auto shrink-0 flex-col rounded-2xl z-30 min-h-0 overflow-hidden',
         mobileSheetOpen
           ? 'fixed inset-x-3 bottom-20 max-h-[70dvh] w-auto max-w-full overflow-x-hidden flex lg:hidden'
-          : 'hidden lg:flex lg:absolute lg:top-4 lg:right-4 lg:max-h-[calc(100dvh-108px)] lg:z-20',
+          : 'hidden lg:flex lg:absolute lg:top-4 lg:right-4 lg:max-h-[calc(100%-32px)] lg:z-20',
       )}
     >
       {onWidthChange ? (
@@ -233,22 +235,40 @@ export function TelemetrySidebar({
           </div>
         </div>
 
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            if (mobileSheetOpen && onCloseMobileSheet) {
-              onCloseMobileSheet();
-            } else {
-              setRightPanelOpen(false);
-            }
-          }}
-          aria-label="Close inspector"
-          className="shrink-0 px-3"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-          <span>Close</span>
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (mobileSheetOpen && onCloseMobileSheet) {
+                onCloseMobileSheet();
+              } else {
+                setRightPanelOpen(false);
+              }
+            }}
+            aria-label="Hide inspector panel"
+            title="Hide inspector panel (keeps object selected)"
+            className="px-2.5"
+          >
+            <span>Hide</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="default"
+            onClick={() => {
+              clearSelection();
+              if (mobileSheetOpen && onCloseMobileSheet) {
+                onCloseMobileSheet();
+              }
+            }}
+            aria-label="Unselect object"
+            title="Unselect object so nothing is selected (Esc)"
+            className="px-2.5"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+            <span>Unselect</span>
+          </Button>
+        </div>
       </div>
 
       <div className="scrollable-region flex-1 overflow-y-auto px-5 py-5 space-y-6">

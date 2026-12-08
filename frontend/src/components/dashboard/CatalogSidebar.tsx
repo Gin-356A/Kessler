@@ -59,6 +59,7 @@ export function CatalogSidebar({
     selectedNoradId,
     secondaryNoradId,
     selectSatellite,
+    clearSelection,
     searchQuery,
     setSearchQuery,
     categoryVisibility,
@@ -123,7 +124,7 @@ export function CatalogSidebar({
         'glass-panel-dense pointer-events-auto shrink-0 flex-col rounded-2xl z-30 min-h-0 overflow-hidden transition-transform duration-200',
         mobileSheetOpen
           ? 'fixed inset-x-3 bottom-16 max-h-[68vh] flex lg:hidden'
-          : 'hidden lg:flex lg:absolute lg:top-20 lg:left-4 lg:h-[min(560px,calc(100dvh-184px))] lg:z-20',
+          : 'hidden lg:flex lg:absolute lg:top-20 lg:left-4 lg:h-[min(560px,calc(100%-96px))] lg:z-20',
       )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-[#0B1220]/12 px-4 py-3">
@@ -205,11 +206,25 @@ export function CatalogSidebar({
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-sm text-[#3B4558] tabular-nums">
+        <div className="flex items-center justify-between gap-2 text-sm text-[#3B4558] tabular-nums">
           <span>Showing {filteredSatellites.length} objects</span>
-          {failedPropagationCount + invalidSkyfieldCount > 0 ? (
-            <span className="font-medium text-[#946200]">{failedPropagationCount + invalidSkyfieldCount} skipped</span>
-          ) : null}
+          <div className="flex items-center gap-3 shrink-0">
+            {selectedNoradId !== null || secondaryNoradId !== null ? (
+              <button
+                type="button"
+                onClick={clearSelection}
+                aria-label="Clear object selection"
+                title="Unselect current object so nothing is selected"
+                className="inline-flex items-center gap-1 font-medium text-[#0B1220] hover:underline cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Clear selection</span>
+              </button>
+            ) : null}
+            {failedPropagationCount + invalidSkyfieldCount > 0 ? (
+              <span className="font-medium text-[#946200]">{failedPropagationCount + invalidSkyfieldCount} skipped</span>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -236,8 +251,9 @@ export function CatalogSidebar({
                 key={sat.norad_cat_id}
                 type="button"
                 aria-pressed={isSelected}
+                title={isSelected ? 'Click again to unselect this object' : `Select ${sat.object_name}`}
                 onClick={() => {
-                  selectSatellite(sat.norad_cat_id);
+                  selectSatellite(isSelected ? null : sat.norad_cat_id);
                   if (mobileSheetOpen && onCloseMobileSheet) onCloseMobileSheet();
                 }}
                 className={cn(
@@ -257,6 +273,7 @@ export function CatalogSidebar({
                     <span className={cn('truncate text-base text-[#0B1220]', isSelected ? 'font-semibold' : 'font-medium')}>
                       {sat.object_name}
                     </span>
+                    {isSelected ? <Badge tone="neutral">Selected</Badge> : null}
                     {!sat.skyfield_valid ? <Badge tone="amber">Invalid</Badge> : null}
                     {isSecondary ? <Badge tone="rose">Partner</Badge> : null}
                   </div>

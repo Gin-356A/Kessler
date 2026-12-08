@@ -223,6 +223,9 @@ describe('Kessler product-wide redesign verification', () => {
     expect(
       screen.getByText('Data: CelesTrak. Orbits: SGP4. For analysis only, not approved for spacecraft commands.'),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/NASA's Scientific Visualization Studio/i),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('navigation', { name: 'Footer' })).not.toBeInTheDocument();
     expect(screen.queryByText('Handbooks: 142 excerpts')).not.toBeInTheDocument();
 
@@ -233,7 +236,8 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByText('Reports')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Sources' })).toHaveAttribute('href', 'https://celestrak.org/');
     expect(screen.getByRole('link', { name: 'API docs' })).toHaveAttribute('href', expect.stringMatching(/\/docs$/));
-    expect(screen.getByRole('button', { name: /Replay intro/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Intro' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Kessler/i })).toBeInTheDocument();
     const stillToggle = screen.getByRole('button', { name: /Landing: still version/i });
     expect(stillToggle).toBeInTheDocument();
     expect(stillToggle).toHaveAttribute('aria-pressed', 'false');
@@ -1213,12 +1217,15 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByText(/AI narration skipped or unavailable\./i)).toBeInTheDocument();
   });
 
-  it('renders continuous LandingView collision storyboard, live tracked count, Skip to app, and enters Orbital Picture', () => {
+  it('renders separate LandingView intro page without progress bars, keeps looping video, and navigates back via CTA', () => {
     function LandingHarness() {
       const ctx = useMissionControl();
       return (
         <>
           <span data-testid="landing-tab">{ctx.activeTab}</span>
+          <button type="button" onClick={() => ctx.setActiveTab('landing')}>
+            Open Intro
+          </button>
           <LandingView
             summary={SAMPLE_SUMMARY}
             satellites={[SAMPLE_RECORD]}
@@ -1230,21 +1237,26 @@ describe('Kessler product-wide redesign verification', () => {
     }
 
     renderWithProvider(<LandingHarness />);
+    expect(screen.getByTestId('landing-tab')).toHaveTextContent('earth-orbit');
+    fireEvent.click(screen.getByRole('button', { name: 'Open Intro' }));
     expect(screen.getByTestId('landing-tab')).toHaveTextContent('landing');
+
     expect(screen.getByText('10 February 2009.')).toBeInTheDocument();
     expect(screen.getByText('Every fragment became another object to avoid.')).toBeInTheDocument();
     expect(screen.getByText(/Kessler syndrome/i)).toBeInTheDocument();
     expect(screen.getByText(/Kessler tracks 600 of them\./i)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Skip intro' })).not.toBeInTheDocument();
+
+    expect(screen.queryByText(/NASA's Scientific Visualization Studio/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Skip to app' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Pause video' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Play video' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Skip video' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Skip to app' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Still view/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Jump to scene/i })).not.toBeInTheDocument();
 
     const videoStage = document.getElementById('landing-video-stage');
     expect(videoStage?.querySelectorAll('button')).toHaveLength(0);
+    expect(videoStage?.querySelector('video')).toHaveAttribute('loop');
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter orbital picture' }));
     expect(screen.getByTestId('landing-tab')).toHaveTextContent('earth-orbit');
@@ -1262,7 +1274,10 @@ describe('Kessler product-wide redesign verification', () => {
         />
       </MotionConfig>,
     );
-    expect(document.getElementById('landing-video-stage')?.querySelectorAll('button')).toHaveLength(0);
+    const videoStage = document.getElementById('landing-video-stage');
+    expect(videoStage?.querySelector('video')).toBeNull();
+    expect(videoStage?.querySelector('img')).toHaveAttribute('src', '/media/all_trackable_poster.jpg');
+    expect(videoStage?.querySelectorAll('button')).toHaveLength(0);
     expect(screen.getAllByText('One collision can make more.').length).toBeGreaterThanOrEqual(2);
   });
 
@@ -1423,46 +1438,77 @@ describe('Kessler product-wide redesign verification', () => {
     });
   });
 
-  it('provides disabled control hints on ClockControlsBar and shared glass styling on FlightDirector rail tabs', () => {
-    renderWithProvider(
-      <>
-        <ClockControlsBar offlineMode={true} />
-        <FlightDirectorView
-          readiness={{
-            status: 'ready',
-            version: '0.1.0',
-            total_tracked: 600,
-            data_source_status: 'cached',
-            offline_mode: true,
-            session_store_initialized: true,
-          }}
-          aiStatus={{
-            llm: { enabled: false, provider: 'ollama', model_id: 'disabled' },
-            active_sessions: 0,
-            estimated_session_memory_bytes: 0,
-            session_store_initialized: true,
-          }}
-          knowledgeStatus={{
-            state: 'unindexed',
-            corpus_version: null,
-            processing_id: null,
-            index_id: null,
-            eligible_chunks_count: 0,
-            embedding_model_provisioned: false,
-            reranker_model_provisioned: false,
-            models_loaded: false,
-            warnings: [],
-          }}
-        />
-      </>,
-    );
+  it('hides ClockControlsBar until an object is selected, shows control hints when selected, and keeps shared glass styling on FlightDirector rail tabs', () => {
+    function ClockAndFlightHarness() {
+      const ctx = useMissionControl();
+      return (
+        <>
+          <button type="button" onClick={() => ctx.selectSatellite(25544)}>
+            Select ISS target
+          </button>
+          <button type="button" onClick={() => ctx.clearSelection()}>
+            Clear target
+          </button>
+          <ClockControlsBar offlineMode={true} />
+          <FlightDirectorView
+            readiness={{
+              status: 'ready',
+              version: '0.1.0',
+              total_tracked: 600,
+              data_source_status: 'cached',
+              offline_mode: true,
+              session_store_initialized: true,
+            }}
+            aiStatus={{
+              llm: { enabled: false, provider: 'ollama', model_id: 'disabled' },
+              active_sessions: 0,
+              estimated_session_memory_bytes: 0,
+              session_store_initialized: true,
+            }}
+            knowledgeStatus={{
+              state: 'unindexed',
+              corpus_version: null,
+              processing_id: null,
+              index_id: null,
+              eligible_chunks_count: 0,
+              embedding_model_provisioned: false,
+              reranker_model_provisioned: false,
+              models_loaded: false,
+              warnings: [],
+            }}
+          />
+        </>
+      );
+    }
+
+    renderWithProvider(<ClockAndFlightHarness />);
+
+    expect(screen.queryByRole('button', { name: 'Real-time' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Fixed demo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Playback' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select ISS target' }));
 
     const realtimeBtn = screen.getByRole('button', { name: 'Real-time' });
+    const fixedDemoBtn = screen.getByRole('button', { name: 'Fixed demo' });
     const playbackBtn = screen.getByRole('button', { name: 'Playback' });
-    expect(realtimeBtn).toBeDisabled();
+    expect(realtimeBtn).not.toBeDisabled();
+    expect(fixedDemoBtn).not.toBeDisabled();
     expect(playbackBtn).toBeDisabled();
-    expect(realtimeBtn).toHaveAttribute('title', 'Real-time UTC is unavailable in offline snapshot mode');
-    expect(playbackBtn).toHaveAttribute('title', 'Select an object in Orbital Picture to load trajectory playback');
+    expect(realtimeBtn).toHaveAttribute(
+      'title',
+      'Track live UTC using SGP4 on cached orbital elements (live CelesTrak sync paused offline)',
+    );
+    expect(playbackBtn).toHaveAttribute('title', 'Waiting for selected object trajectory to enable playback');
+    fireEvent.click(fixedDemoBtn);
+    expect(fixedDemoBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(realtimeBtn);
+    expect(realtimeBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear target' }));
+    expect(screen.queryByRole('button', { name: 'Real-time' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Fixed demo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Playback' })).not.toBeInTheDocument();
 
     const bindingsTab = screen.getByRole('tab', { name: 'Mission bindings' });
     const handbookTab = screen.getByRole('tab', { name: 'Handbook search' });
@@ -1475,5 +1521,141 @@ describe('Kessler product-wide redesign verification', () => {
       'title',
       'Start a Flight Director query before resetting session context',
     );
+  });
+
+  it('keeps standalone Objects pill styling intact and surfaces maneuverable all_pairs events plus 422 recovery', async () => {
+    const posMap = new Map([[SAMPLE_RECORD.norad_cat_id, SAMPLE_POS]]);
+    renderWithProvider(
+      <OverviewShowcase
+        summary={SAMPLE_SUMMARY}
+        satellites={[SAMPLE_RECORD]}
+        positions={[SAMPLE_POS]}
+        positionsByNorad={posMap}
+        selectedLimitCount={100}
+        totalAvailableForPropagation={600}
+        successfulPropagationCount={1}
+        failedPropagationCount={0}
+        warnings={[]}
+        satellitesLoading={false}
+        satellitesError={false}
+        selectedRecord={undefined}
+        selectedBatchPos={undefined}
+        singlePosition={undefined}
+        singlePositionError={null}
+        trajectory={undefined}
+        secondaryTrajectory={undefined}
+        trajectoryLoading={false}
+        trajectoryError={null}
+        offlineMode={false}
+        searchInputRef={{ current: null }}
+      />,
+    );
+
+    const objectsBtn = screen.getByRole('button', { name: /Objects/i });
+    fireEvent.click(objectsBtn);
+    expect(objectsBtn).toHaveClass('glass-active-pill-standalone');
+    cleanup();
+
+    const baseEv = SAMPLE_SCREENING.events[0]!;
+    const passiveEv1 = {
+      ...baseEv,
+      event_id: 'ev-deb-1',
+      minimum_separation_km: 1.25,
+      object_a: { ...baseEv.object_b, norad_cat_id: 34001, object_name: 'COSMOS 2251 DEB A', category: 'debris' as const },
+      object_b: { ...baseEv.object_b, norad_cat_id: 34002, object_name: 'COSMOS 2251 DEB B', category: 'debris' as const },
+    };
+    const passiveEv2 = {
+      ...passiveEv1,
+      event_id: 'ev-deb-2',
+      minimum_separation_km: 2.1,
+    };
+    const maneuverEv = {
+      ...baseEv,
+      event_id: 'ev-starlink-1',
+      minimum_separation_km: 12.49,
+      object_a: { ...baseEv.object_b, norad_cat_id: 34003, object_name: 'COSMOS 2251 DEB C', category: 'debris' as const },
+      object_b: { ...baseEv.object_a, norad_cat_id: 44714, object_name: 'STARLINK-1039', category: 'starlink' as const },
+    };
+
+    const screenCalls: string[] = [];
+    let forceWorkload422 = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/collisions/screen')) {
+          screenCalls.push(url);
+          if (forceWorkload422 && url.includes('coarse_step_seconds=60')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({ detail: 'Coarse pair-interval workload exceeds limit (450000000).' }),
+                { status: 422, headers: { 'Content-Type': 'application/json' } },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ...SAMPLE_SCREENING,
+                summary: {
+                  ...SAMPLE_SCREENING.summary,
+                  screening_mode: 'all_pairs',
+                  total_events_detected: 3,
+                  retained_events: 3,
+                  returned_events: 3,
+                },
+                events: [passiveEv1, passiveEv2, maneuverEv],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        if (url.startsWith('/api/risk/assess')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ summary: { total_assessed: 0 }, assessments: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({ detail: 'Optional offline' }), { status: 404 }));
+      }),
+    );
+
+    renderWithProvider(<ConjunctionsView satellites={[SAMPLE_RECORD]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Parameters' }));
+    fireEvent.change(screen.getByLabelText('Screening mode'), { target: { value: 'all_pairs' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run screening' }));
+
+    await waitFor(() => {
+      expect(screenCalls.some((u) => u.includes('mode=all_pairs') && u.includes('limit=1000'))).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Plan maneuver' }).length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.getByText('1 maneuverable')).toBeInTheDocument();
+
+    // Filtering by Maneuverable (1) isolates the active spacecraft row
+    fireEvent.click(screen.getByRole('button', { name: 'Maneuverable (1)' }));
+    expect(screen.getAllByText(/STARLINK-1039/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/1\.250 km/)).not.toBeInTheDocument();
+
+    // Unfilter, click a debris pair, and verify recovery jump button appears in inspector
+    fireEvent.click(screen.getByRole('button', { name: 'Maneuverable (1)' }));
+    fireEvent.click(screen.getByText('1.250 km'));
+    expect(screen.getByRole('button', { name: 'Passive (debris pair)' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to maneuverable pair' }));
+    expect(screen.getAllByRole('button', { name: 'Plan maneuver' }).length).toBeGreaterThanOrEqual(2);
+
+    // Simulate 422 coarse workload error and verify 120s step recovery
+    forceWorkload422 = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Run screening' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Retry with 120 s step' })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Switch to Satellites vs debris' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry with 120 s step' }));
+    await waitFor(() => {
+      expect(screenCalls.some((u) => u.includes('coarse_step_seconds=120'))).toBe(true);
+    });
   });
 });

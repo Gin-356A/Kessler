@@ -64,13 +64,13 @@ const VALID_TABS: readonly DashboardTab[] = [
 
 function readInitialUrlState(): { tab: DashboardTab; noradId: number | null } {
   if (typeof window === 'undefined') {
-    return { tab: 'landing', noradId: null };
+    return { tab: 'earth-orbit', noradId: null };
   }
   try {
     const params = new URLSearchParams(window.location.search);
     const rawTab = params.get('tab');
     const hasValidTab = VALID_TABS.includes(rawTab as DashboardTab);
-    let tab: DashboardTab = hasValidTab ? (rawTab as DashboardTab) : 'landing';
+    const tab: DashboardTab = hasValidTab ? (rawTab as DashboardTab) : 'earth-orbit';
     const rawNorad = params.get('norad');
     if (rawNorad === 'none') {
       return { tab, noradId: null };
@@ -78,13 +78,12 @@ function readInitialUrlState(): { tab: DashboardTab; noradId: number | null } {
     if (rawNorad !== null) {
       const parsed = Number.parseInt(rawNorad, 10);
       if (Number.isFinite(parsed) && parsed > 0) {
-        if (!hasValidTab) tab = 'earth-orbit';
         return { tab, noradId: parsed };
       }
     }
     return { tab, noradId: null };
   } catch {
-    return { tab: 'landing', noradId: null };
+    return { tab: 'earth-orbit', noradId: null };
   }
 }
 
@@ -100,6 +99,7 @@ interface MissionControlContextValue {
   selectSatellite: (noradId: number | null) => void;
   secondaryNoradId: number | null;
   setSecondaryNoradId: (noradId: number | null) => void;
+  clearSelection: () => void;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   categoryVisibility: CategoryVisibility;
@@ -128,6 +128,7 @@ interface MissionControlContextValue {
   clockMode: SimulationClockMode;
   setClockMode: (mode: SimulationClockMode) => void;
   backendReferenceTimeMs: number | null;
+  realtimeAnchorMs: number | null;
   syncBackendReferenceTime: (iso: string | null, refMode: string | null, offlineMode: boolean) => void;
   simulationTimeMs: number;
   seekSimulationTime: (ms: number) => void;
@@ -199,7 +200,13 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
   const [cameraPresetCounter, setCameraPresetCounter] = useState(0);
 
   const [clockMode, setClockModeState] = useState<SimulationClockMode>('realtime');
+  const clockModeRef = useRef<SimulationClockMode>(clockMode);
+  clockModeRef.current = clockMode;
+  const userSelectedClockRef = useRef(false);
   const [backendReferenceTimeMs, setBackendReferenceTimeMs] = useState<number | null>(null);
+  const backendReferenceTimeRef = useRef<number | null>(null);
+  backendReferenceTimeRef.current = backendReferenceTimeMs;
+  const [realtimeAnchorMs, setRealtimeAnchorMs] = useState<number | null>(null);
   const [simulationTimeMs, setSimulationTimeMs] = useState<number>(() => Date.now());
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(60);
@@ -265,7 +272,7 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
     try {
       const url = new URL(window.location.href);
       if (activeTab === 'landing') {
-        url.searchParams.delete('tab');
+        url.searchParams.set('tab', 'landing');
         url.searchParams.delete('norad');
       } else {
         url.searchParams.set('tab', activeTab);
@@ -296,15 +303,32 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
   const selectSatellite = useCallback((noradId: number | null) => {
     setSelectedNoradId(noradId);
     if (noradId === null) {
+      setSecondaryNoradId(null);
       setRightPanelOpen(false);
       setTrackSelected(false);
       setIsPlaying(false);
+      if (clockModeRef.current === 'playback') {
+        const refMs = backendReferenceTimeRef.current;
+        if (refMs !== null) {
+          setClockModeState('demonstration');
+          setSimulationTimeMs(refMs);
+        } else {
+          const now = Date.now();
+          setClockModeState('realtime');
+          setSimulationTimeMs(now);
+          setRealtimeAnchorMs(now);
+        }
+      }
     } else {
       setRightPanelOpen(true);
       setTrackSelected(false);
       setFlyToCounter((c) => c + 1);
     }
   }, []);
+
+  const clearSelection = useCallback(() => {
+    selectSatellite(null);
+  }, [selectSatellite]);
 
   const toggleCategory = useCallback((cat: SatelliteCategory) => {
     setCategoryVisibility((prev) => ({ ...prev, [cat]: !prev[cat] }));
@@ -340,21 +364,33 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
   const syncBackendReferenceTime = useCallback(
     (iso: string | null, refMode: string | null, offlineMode: boolean) => {
       const parsed = iso ? Date.parse(iso) : NaN;
-      if (Number.isFinite(parsed)) {
+      if (!Number.isFinite(parsed)) return;
+
+      const isExplicitDemo = refMode === 'fixed_demo' || refMode === 'demonstration';
+      const isFixedDemo = offlineMode || isExplicitDemo;
+      const curMode = clockModeRef.current;
+
+      if (isExplicitDemo || !offlineMode && curMode !== 'demonstration') {
         setBackendReferenceTimeMs(parsed);
-        if (offlineMode || refMode === 'demonstration') {
-          setClockModeState((cur) => (cur === 'realtime' ? 'demonstration' : cur));
-          setSimulationTimeMs((cur) => (clockMode === 'realtime' || clockMode === 'demonstration' ? parsed : cur));
-        } else if (clockMode === 'realtime') {
+      } else if (backendReferenceTimeRef.current === null) {
+        setBackendReferenceTimeMs(parsed);
+      }
+
+      if (isFixedDemo && !userSelectedClockRef.current) {
+        if (curMode === 'realtime') {
+          setClockModeState('demonstration');
+        }
+        if (curMode !== 'playback') {
           setSimulationTimeMs(parsed);
         }
       }
     },
-    [clockMode],
+    [],
   );
 
   const setClockMode = useCallback(
     (mode: SimulationClockMode) => {
+      userSelectedClockRef.current = true;
       setClockModeState(mode);
       if (mode === 'demonstration') {
         setIsPlaying(false);
@@ -363,7 +399,9 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
         }
       } else if (mode === 'realtime') {
         setIsPlaying(false);
-        setSimulationTimeMs(Date.now());
+        const now = Date.now();
+        setSimulationTimeMs(now);
+        setRealtimeAnchorMs(now);
       } else if (mode === 'playback') {
         if (playbackWindow) {
           setSimulationTimeMs((cur) =>
@@ -378,6 +416,7 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
   const seekSimulationTime = useCallback(
     (ms: number) => {
       if (!Number.isFinite(ms)) return;
+      userSelectedClockRef.current = true;
       setIsPlaying(false);
       setClockModeState((cur) => (cur === 'playback' ? cur : 'playback'));
       if (playbackWindow) {
@@ -394,6 +433,10 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
     setIsPlaying(false);
     if (clockMode === 'playback' && playbackWindow) {
       setSimulationTimeMs(playbackWindow.startMs);
+    } else if (clockMode === 'realtime') {
+      const now = Date.now();
+      setSimulationTimeMs(now);
+      setRealtimeAnchorMs(now);
     } else if (backendReferenceTimeMs !== null) {
       setSimulationTimeMs(backendReferenceTimeMs);
     } else {
@@ -405,7 +448,9 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
     if (clockMode !== 'realtime') return undefined;
     const interval = window.setInterval(() => {
       if (!document.hidden) {
-        setSimulationTimeMs((cur) => cur + 1000);
+        const now = Date.now();
+        setSimulationTimeMs(now);
+        setRealtimeAnchorMs((cur) => (cur === null || now - cur >= 30_000 ? now : cur));
       }
     }, 1000);
     return () => window.clearInterval(interval);
@@ -449,6 +494,7 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       selectSatellite,
       secondaryNoradId,
       setSecondaryNoradId,
+      clearSelection,
       searchQuery,
       setSearchQuery,
       categoryVisibility,
@@ -477,6 +523,7 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       clockMode,
       setClockMode,
       backendReferenceTimeMs,
+      realtimeAnchorMs,
       syncBackendReferenceTime,
       simulationTimeMs,
       seekSimulationTime,
@@ -524,6 +571,7 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       selectedNoradId,
       selectSatellite,
       secondaryNoradId,
+      clearSelection,
       searchQuery,
       categoryVisibility,
       toggleCategory,
@@ -544,6 +592,7 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       clockMode,
       setClockMode,
       backendReferenceTimeMs,
+      realtimeAnchorMs,
       syncBackendReferenceTime,
       simulationTimeMs,
       seekSimulationTime,

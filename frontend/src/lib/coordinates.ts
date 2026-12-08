@@ -1,4 +1,10 @@
-import type { CartesianPosition, CartesianVelocity, GeographicPosition, TrajectorySample } from '@/types/api';
+import type {
+  CartesianPosition,
+  CartesianVelocity,
+  GeographicPosition,
+  OrbitPredictionResponse,
+  TrajectorySample,
+} from '@/types/api';
 
 const EARTH_MU_KM3_S2 = 398600.4418;
 const EARTH_EQUATORIAL_RADIUS_KM = 6378.137;
@@ -207,6 +213,23 @@ export function interpolateTrajectorySample(
     }
   }
   return null;
+}
+
+export function resolveTrajectorySampleForClock(
+  trajectory: OrbitPredictionResponse | undefined,
+  selectedNoradId: number | null,
+  clockMode: 'realtime' | 'demonstration' | 'playback',
+  simulationTimeMs: number,
+): InterpolatedGeographicState | null {
+  if (
+    clockMode === 'demonstration' ||
+    !trajectory ||
+    selectedNoradId === null ||
+    trajectory.norad_cat_id !== selectedNoradId
+  ) {
+    return null;
+  }
+  return interpolateTrajectorySample(trajectory.trajectory, simulationTimeMs, trajectory.step_seconds);
 }
 
 export function formatUtcTimestamp(isoOrMs: string | number | null | undefined): string {

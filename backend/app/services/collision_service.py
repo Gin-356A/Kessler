@@ -634,6 +634,34 @@ def _broad_phase_screen_window(
     r_env_min_obj = np.where(in_orbital_obj, np.maximum(0.0, r_min_sampled - radial_margin_obj), 0.0)
     r_env_max_obj = np.where(in_orbital_obj, r_max_sampled + radial_margin_obj, np.inf)
 
+    # Bound per-interval minimum radius using radial speed |r_dot| instead of tangential speed.
+    ep_obj_valid = valid_mask[:, :-1] & valid_mask[:, 1:]
+    r_min_obj_raw = np.minimum(r_mag_all[:, :-1], r_mag_all[:, 1:])
+    r_dot_abs_all = np.where(
+        valid_mask & (r_mag_all > 1e-9),
+        np.abs(r_dot_all),
+        np.inf,
+    )
+    r_dot_obj_max = np.maximum(r_dot_abs_all[:, :-1], r_dot_abs_all[:, 1:])
+    sp_obj_max = np.maximum(speed_all[:, :-1], speed_all[:, 1:])
+    a_radial_obj = np.where(
+        ep_obj_valid & (r_min_obj_raw >= R_EARTH_MIN_KM),
+        (sp_obj_max ** 2) / R_EARTH_MIN_KM
+        + MU_EARTH_KM3_S2 / (R_EARTH_MIN_KM ** 2)
+        + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2,
+        0.025,
+    )
+    dt_row = dt_seconds[None, :]
+    r_min_obj_safe = np.where(
+        ep_obj_valid,
+        np.maximum(
+            0.0,
+            r_min_obj_raw - 0.5 * dt_row * r_dot_obj_max - 0.125 * a_radial_obj * (dt_row ** 2),
+        ),
+        0.0,
+    )
+    orb_obj_int = ep_obj_valid & (r_min_obj_safe >= R_EARTH_MIN_KM)
+
     budget_exceeded = False
 
     if num_pairs > 25000 and num_objects <= 1500:
@@ -667,15 +695,6 @@ def _broad_phase_screen_window(
         pair_id_mat[all_a[act_indices], all_b[act_indices]] = act_indices.astype(np.int32)
         eligible_mat = pair_id_mat >= 0
 
-        ep_obj_valid = valid_mask[:, :-1] & valid_mask[:, 1:]
-        r_min_obj_raw = np.minimum(r_mag_all[:, :-1], r_mag_all[:, 1:])
-        sp_obj_max = np.maximum(speed_all[:, :-1], speed_all[:, 1:])
-        dt_row = dt_seconds[None, :]
-        r_min_obj_safe = np.maximum(
-            0.0,
-            r_min_obj_raw - 0.5 * dt_row * sp_obj_max - 0.125 * 0.025 * (dt_row ** 2),
-        )
-        orb_obj_int = ep_obj_valid & (r_min_obj_safe >= R_EARTH_MIN_KM)
         a_obj_int = np.where(
             orb_obj_int,
             1.25 * (MU_EARTH_KM3_S2 / np.maximum(r_min_obj_safe, R_EARTH_MIN_KM) ** 2)
@@ -909,15 +928,8 @@ def _broad_phase_screen_window(
             sp_sum = speed_all[act_a, t_start:t_slice_end] + speed_all[act_b, t_start:t_slice_end]
             max_v_ub = np.maximum(sp_sum[:, :-1], sp_sum[:, 1:])
 
-            ra_pts = r_mag_all[act_a, t_start:t_slice_end]
-            rb_pts = r_mag_all[act_b, t_start:t_slice_end]
-            r_min_pts = np.minimum(ra_pts, rb_pts)
-            r_min_int_raw = np.minimum(r_min_pts[:, :-1], r_min_pts[:, 1:])
-            r_min_int_safe = np.maximum(0.0, r_min_int_raw - 0.5 * dt_chunk * np.maximum(
-                np.maximum(speed_all[act_a, t_start:t_slice_end][:, :-1], speed_all[act_a, t_start:t_slice_end][:, 1:]),
-                np.maximum(speed_all[act_b, t_start:t_slice_end][:, :-1], speed_all[act_b, t_start:t_slice_end][:, 1:]),
-            ) - 0.125 * 0.025 * (dt_chunk ** 2))
-            in_orbital_domain = r_min_int_safe >= R_EARTH_MIN_KM
+            r_min_int_safe = np.minimum(r_min_obj_safe[act_a, t_start:t_end], r_min_obj_safe[act_b, t_start:t_end])
+            in_orbital_domain = orb_obj_int[act_a, t_start:t_end] & orb_obj_int[act_b, t_start:t_end]
 
             a_orb_pre = np.where(
                 in_orbital_domain,
@@ -1253,155 +1265,84 @@ def _refine_candidate_intervals(
 
     sgp4_recs = selected if use_sgp4_batch else None
     state_cache: Dict[Tuple[int, datetime], Tuple[np.ndarray, np.ndarray, bool]] = {}
-    subdiv_queue: List[Tuple[int, datetime, float, float, int]] = []
-    for pair_idx, interval_idx, init_depth, _ in candidates:
-        t_start = coarse_times[interval_idx]
-        t_end = coarse_times[interval_idx + 1]
-        dt_sec = (t_end - t_start).total_seconds()
-        if dt_sec > 0:
-            subdiv_queue.append((pair_idx, t_start, 0.0, dt_sec, init_depth))
+    has_active_spacecraft = [
+        (selected[ia].category != SatelliteCategory.DEBRIS) or (selected[ib].category != SatelliteCategory.DEBRIS)
+        for ia, ib in pairs
+    ]
+    spacecraft_candidates: List[Tuple[int, int, int, bool]] = []
+    debris_candidates: List[Tuple[int, int, int, bool]] = []
+    for item in candidates:
+        if has_active_spacecraft[item[0]]:
+            spacecraft_candidates.append(item)
+        else:
+            debris_candidates.append(item)
+    spacecraft_candidates.sort(key=lambda item: (item[1], item[0]))
+    debris_candidates.sort(key=lambda item: (item[1], item[0]))
 
-    flat_checks: List[Tuple[int, datetime, float, float]] = []
-    golden_brackets: List[Tuple[int, datetime, float, float]] = []
-    subdiv_batch_size = 512
+    def _emit_conjunction_event(
+        pair_idx: int,
+        tca_utc: datetime,
+        pa0: np.ndarray,
+        va0: np.ndarray,
+        pb0: np.ndarray,
+        vb0: np.ndarray,
+        status_label: str,
+        tol_seconds: Optional[float],
+    ) -> None:
+        ia, ib = pairs[pair_idx]
+        r_rel = pb0 - pa0
+        v_rel = vb0 - va0
+        sep = float(np.linalg.norm(r_rel))
+        rel_speed = float(np.linalg.norm(v_rel))
+        if not (math.isfinite(sep) and math.isfinite(rel_speed)):
+            nonlocal refinement_failures, unresolved_count
+            refinement_failures += 1
+            unresolved_count += 1
+            unresolved_pair_indices.add(pair_idx)
+            return
+        if sep <= threshold_km + THRESHOLD_BOUNDARY_EPSILON_KM:
+            status_a = origins_by_cat.get(selected[ia].category, DataSourceStatus.UNAVAILABLE)
+            status_b = origins_by_cat.get(selected[ib].category, DataSourceStatus.UNAVAILABLE)
+            obj_a_state, w_a = _build_object_state(selected[ia], pa0, va0, tca_utc, status_a)
+            obj_b_state, w_b = _build_object_state(selected[ib], pb0, vb0, tca_utc, status_b)
+            ev_warns = [w for w in (w_a, w_b) if w]
+            t_until = (tca_utc - eval_ref_time).total_seconds()
+            ev_id = hashlib.sha256(
+                f"{dataset_id}:{obj_a_state.norad_cat_id}:{obj_b_state.norad_cat_id}:{tca_utc.isoformat()}".encode("utf-8")
+            ).hexdigest()[:16]
+            events.append(
+                ConjunctionEvent(
+                    event_id=ev_id,
+                    dataset_id=dataset_id,
+                    tca_utc=tca_utc,
+                    minimum_separation_km=sep,
+                    relative_speed_km_s=rel_speed,
+                    relative_position_gcrs_km=CartesianPosition(
+                        x_km=float(r_rel[0]), y_km=float(r_rel[1]), z_km=float(r_rel[2])
+                    ),
+                    relative_velocity_gcrs_km_s=CartesianVelocity(
+                        vx_km_s=float(v_rel[0]),
+                        vy_km_s=float(v_rel[1]),
+                        vz_km_s=float(v_rel[2]),
+                        speed_km_s=rel_speed,
+                    ),
+                    time_until_tca_seconds=t_until,
+                    has_passed=t_until < 0.0,
+                    refinement_status=status_label,
+                    achieved_tolerance_seconds=tol_seconds,
+                    is_boundary_constrained=(
+                        abs((tca_utc - screen_start).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
+                        or abs((screen_end - tca_utc).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
+                    ),
+                    object_a=obj_a_state,
+                    object_b=obj_b_state,
+                    warnings=ev_warns,
+                )
+            )
 
-    while subdiv_queue:
-        if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
-            for item in subdiv_queue:
-                unresolved_count += 1
-                unresolved_pair_indices.add(item[0])
-            subdiv_queue.clear()
-            break
-
-        batch = subdiv_queue[:subdiv_batch_size]
-        subdiv_queue = subdiv_queue[subdiv_batch_size:]
-
-        if eval_counter[0] + 2 > max_evals:
-            for item in batch:
-                unresolved_count += 1
-                unresolved_pair_indices.add(item[0])
-            for item in subdiv_queue:
-                unresolved_count += 1
-                unresolved_pair_indices.add(item[0])
-            subdiv_queue.clear()
-            break
-
-        req_by_obj: Dict[int, set] = {}
-        batch_grid_times: List[Tuple[np.ndarray, List[datetime]]] = []
-        for pair_idx, t_start, a_off, b_off, _ in batch:
-            idx_a, idx_b = pairs[pair_idx]
-            offsets = np.linspace(a_off, b_off, 9)
-            t_list = [t_start + timedelta(seconds=float(off)) for off in offsets]
-            batch_grid_times.append((offsets, t_list))
-            sa = req_by_obj.setdefault(idx_a, set())
-            sa.update(t_list)
-            sb = req_by_obj.setdefault(idx_b, set())
-            sb.update(t_list)
-
-        _batch_eval_missing(req_by_obj, evaluator, state_cache, eval_counter, records=sgp4_recs)
-
-        for (pair_idx, t_start, a_off, b_off, depth), (offsets, t_list) in zip(batch, batch_grid_times):
-            span = b_off - a_off
-            if span <= 0:
-                continue
-            if eval_counter[0] > max_evals or (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
-                unresolved_count += 1
-                unresolved_pair_indices.add(pair_idx)
-                continue
-
-            subdivided_count += 1
-            idx_a, idx_b = pairs[pair_idx]
-            pa_s = np.empty((9, 3), dtype=np.float64)
-            va_s = np.empty((9, 3), dtype=np.float64)
-            pb_s = np.empty((9, 3), dtype=np.float64)
-            vb_s = np.empty((9, 3), dtype=np.float64)
-            valid = np.zeros(9, dtype=bool)
-            for k, t_dt in enumerate(t_list):
-                pa_k, va_k, oka = state_cache[(idx_a, t_dt)]
-                pb_k, vb_k, okb = state_cache[(idx_b, t_dt)]
-                pa_s[k] = pa_k
-                va_s[k] = va_k
-                pb_s[k] = pb_k
-                vb_s[k] = vb_k
-                valid[k] = oka and okb
-
-            if not valid.any():
-                unresolved_count += 1
-                unresolved_pair_indices.add(pair_idx)
-                continue
-
-            if not valid.all():
-                if depth < COLLISION_MAX_SUBDIVISION_DEPTH and span > COLLISION_MIN_SUBDIVISION_INTERVAL_SECONDS * 2:
-                    mid = 0.5 * (a_off + b_off)
-                    subdiv_queue.append((pair_idx, t_start, a_off, mid, depth + 1))
-                    subdiv_queue.append((pair_idx, t_start, mid, b_off, depth + 1))
-                else:
-                    unresolved_count += 1
-                    unresolved_pair_indices.add(pair_idx)
-                continue
-
-            r_rel_s = pb_s - pa_s
-            d2 = np.sum(r_rel_s * r_rel_s, axis=1)
-
-            if np.nanmax(d2) - np.nanmin(d2) <= 1e-9:
-                flat_checks.append((pair_idx, t_start, 0.5 * (a_off + b_off), span))
-                continue
-
-            sub_dt = span / 8.0
-            v_rel_s = vb_s - va_s
-            dv_sub = float(np.max(np.linalg.norm(v_rel_s[1:] - v_rel_s[:-1], axis=1)))
-            r_min_s = float(min(np.min(np.linalg.norm(pa_s, axis=1)), np.min(np.linalg.norm(pb_s, axis=1))))
-            in_orb = r_min_s >= R_EARTH_MIN_KM
-
-            if in_orb:
-                d_sub_min = float(np.sqrt(np.min(d2)))
-                a_tidal_s = 1.5 * (2.0 * MU_EARTH_KM3_S2 / (R_EARTH_MIN_KM ** 3)) * min(d_sub_min + 200.0, 2000.0) + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
-                a_sub = max(a_tidal_s, 2.0 * dv_sub / max(sub_dt, 1e-6))
-            else:
-                a_sub = max(0.05, 4.0 * dv_sub / max(sub_dt, 1e-6))
-
-            sub_err = 0.125 * a_sub * (sub_dt ** 2)
-            dr_s = r_rel_s[1:] - r_rel_s[:-1]
-            dr_s_sq = np.sum(dr_s * dr_s, axis=1)
-            dot_s = np.sum(r_rel_s[:-1] * dr_s, axis=1)
-            s_sub = np.where(dr_s_sq > 1e-18, np.clip(-dot_s / np.maximum(dr_s_sq, 1e-18), 0.0, 1.0), 0.0)
-            seg_min_sq = float(np.min(np.sum((r_rel_s[:-1] + s_sub[:, None] * dr_s) ** 2, axis=1)))
-
-            if seg_min_sq > (threshold_km + sub_err) ** 2 and (in_orb or dv_sub > 0.0):
-                continue
-
-            if sub_dt > 10.0 and seg_min_sq <= (threshold_km + sub_err + 2.0) ** 2 and depth < 2:
-                mid = 0.5 * (a_off + b_off)
-                subdiv_queue.append((pair_idx, t_start, a_off, mid, depth + 1))
-                subdiv_queue.append((pair_idx, t_start, mid, b_off, depth + 1))
-                continue
-
-            rdot_s = np.sum(r_rel_s * v_rel_s, axis=1)
-            bracket_set = set()
-            for k in range(len(d2) - 1):
-                if rdot_s[k] <= 0.0 <= rdot_s[k + 1] and (rdot_s[k] < 0.0 or rdot_s[k + 1] > 0.0):
-                    bracket_set.add((float(offsets[k]), float(offsets[k + 1])))
-
-            for k in range(len(d2)):
-                is_local = False
-                if k == 0:
-                    if d2[0] < d2[1] or (d2[0] == d2[1] and len(d2) > 2 and d2[0] <= d2[2]):
-                        is_local = True
-                elif k == len(d2) - 1:
-                    if d2[-1] < d2[-2] or (d2[-1] == d2[-2] and len(d2) > 2 and d2[-1] <= d2[-3]):
-                        is_local = True
-                else:
-                    if d2[k] <= d2[k - 1] and d2[k] <= d2[k + 1] and (d2[k] < d2[k - 1] or d2[k] < d2[k + 1]):
-                        is_local = True
-                if is_local:
-                    left_off = float(offsets[max(0, k - 1)])
-                    right_off = float(offsets[min(len(offsets) - 1, k + 1)])
-                    bracket_set.add((left_off, right_off))
-
-            for left_off, right_off in sorted(bracket_set):
-                golden_brackets.append((pair_idx, t_start, left_off, right_off))
-
-    if flat_checks:
+    def _flush_flat_checks(flat_checks: List[Tuple[int, datetime, float, float]]) -> None:
+        if not flat_checks:
+            return
         req_flat: Dict[int, set] = {}
         for pair_idx, t_start, mid_off, _ in flat_checks:
             idx_a, idx_b = pairs[pair_idx]
@@ -1411,277 +1352,368 @@ def _refine_candidate_intervals(
         _batch_eval_missing(req_flat, evaluator, state_cache, eval_counter, records=sgp4_recs)
         for pair_idx, t_start, mid_off, span in flat_checks:
             idx_a, idx_b = pairs[pair_idx]
-            status_a = origins_by_cat.get(selected[idx_a].category, DataSourceStatus.UNAVAILABLE)
-            status_b = origins_by_cat.get(selected[idx_b].category, DataSourceStatus.UNAVAILABLE)
             t_dt = t_start + timedelta(seconds=float(mid_off))
             pa0, va0, oka = state_cache[(idx_a, t_dt)]
             pb0, vb0, okb = state_cache[(idx_b, t_dt)]
             if oka and okb:
-                r_rel = pb0 - pa0
-                sep = float(np.linalg.norm(r_rel))
-                if sep <= threshold_km + THRESHOLD_BOUNDARY_EPSILON_KM:
-                    v_rel = vb0 - va0
-                    rel_speed = float(np.linalg.norm(v_rel))
-                    obj_a_state, w_a = _build_object_state(selected[idx_a], pa0, va0, t_dt, status_a)
-                    obj_b_state, w_b = _build_object_state(selected[idx_b], pb0, vb0, t_dt, status_b)
-                    ev_warns = [w for w in (w_a, w_b) if w]
-                    t_until = (t_dt - eval_ref_time).total_seconds()
-                    ev_id = hashlib.sha256(
-                        f"{dataset_id}:{obj_a_state.norad_cat_id}:{obj_b_state.norad_cat_id}:{t_dt.isoformat()}".encode("utf-8")
-                    ).hexdigest()[:16]
-                    events.append(
-                        ConjunctionEvent(
-                            event_id=ev_id,
-                            dataset_id=dataset_id,
-                            tca_utc=t_dt,
-                            minimum_separation_km=sep,
-                            relative_speed_km_s=rel_speed,
-                            relative_position_gcrs_km=CartesianPosition(
-                                x_km=float(r_rel[0]), y_km=float(r_rel[1]), z_km=float(r_rel[2])
-                            ),
-                            relative_velocity_gcrs_km_s=CartesianVelocity(
-                                vx_km_s=float(v_rel[0]),
-                                vy_km_s=float(v_rel[1]),
-                                vz_km_s=float(v_rel[2]),
-                                speed_km_s=rel_speed,
-                            ),
-                            time_until_tca_seconds=t_until,
-                            has_passed=t_until < 0.0,
-                            refinement_status="flat_minimum",
-                            achieved_tolerance_seconds=span,
-                            is_boundary_constrained=(
-                                abs((t_dt - screen_start).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
-                                or abs((screen_end - t_dt).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
-                            ),
-                            object_a=obj_a_state,
-                            object_b=obj_b_state,
-                            warnings=ev_warns,
-                        )
-                    )
+                _emit_conjunction_event(pair_idx, t_dt, pa0, va0, pb0, vb0, "flat_minimum", span)
+        flat_checks.clear()
 
-    golden_batch_size = 1024
-    for g_start in range(0, len(golden_brackets), golden_batch_size):
-        g_batch = golden_brackets[g_start:g_start + golden_batch_size]
-        states: List[Dict[str, Any]] = []
-        ready_for_init: List[int] = []
+    def _flush_golden_brackets(golden_brackets: List[Tuple[int, datetime, float, float]]) -> None:
+        nonlocal refinement_failures, unresolved_count
+        if not golden_brackets:
+            return
+        golden_batch_size = 1024
+        for g_start in range(0, len(golden_brackets), golden_batch_size):
+            g_batch = golden_brackets[g_start:g_start + golden_batch_size]
+            states: List[Dict[str, Any]] = []
+            ready_for_init: List[int] = []
 
-        for idx_g, (pair_idx, t_start, left_off, right_off) in enumerate(g_batch):
-            if right_off - left_off <= COLLISION_REFINE_TOLERANCE_SECONDS:
-                states.append({
-                    "pair_idx": pair_idx,
-                    "t_start": t_start,
-                    "a": left_off,
-                    "b": right_off,
-                    "cand_off": 0.5 * (left_off + right_off),
-                    "status": "converged",
-                    "tol": right_off - left_off,
-                    "done": True,
-                })
-            elif (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic or eval_counter[0] + 4 > max_evals:
-                refinement_failures += 1
-                unresolved_count += 1
-                unresolved_pair_indices.add(pair_idx)
-                states.append({"done": True, "cand_off": None})
-            else:
-                c_sec = right_off - GOLDEN_RATIO * (right_off - left_off)
-                d_sec = left_off + GOLDEN_RATIO * (right_off - left_off)
-                states.append({
-                    "pair_idx": pair_idx,
-                    "t_start": t_start,
-                    "a": left_off,
-                    "b": right_off,
-                    "c": c_sec,
-                    "d": d_sec,
-                    "fc": 0.0,
-                    "fd": 0.0,
-                    "cand_off": None,
-                    "status": "max_iterations",
-                    "tol": right_off - left_off,
-                    "done": False,
-                })
-                ready_for_init.append(idx_g)
-
-        if ready_for_init:
-            req_init: Dict[int, set] = {}
-            for idx_g in ready_for_init:
-                st = states[idx_g]
-                ia, ib = pairs[st["pair_idx"]]
-                tc = st["t_start"] + timedelta(seconds=float(st["c"]))
-                td = st["t_start"] + timedelta(seconds=float(st["d"]))
-                req_init.setdefault(ia, set()).update((tc, td))
-                req_init.setdefault(ib, set()).update((tc, td))
-            _batch_eval_missing(req_init, evaluator, state_cache, eval_counter, records=sgp4_recs)
-
-            active_gs: List[int] = []
-            for idx_g in ready_for_init:
-                st = states[idx_g]
-                ia, ib = pairs[st["pair_idx"]]
-                tc = st["t_start"] + timedelta(seconds=float(st["c"]))
-                td = st["t_start"] + timedelta(seconds=float(st["d"]))
-                pac, _, okac = state_cache[(ia, tc)]
-                pbc, _, okbc = state_cache[(ib, tc)]
-                pad, _, okad = state_cache[(ia, td)]
-                pbd, _, okbd = state_cache[(ib, td)]
-                if not (okac and okbc and okad and okbd):
+            for idx_g, (pair_idx, t_start, left_off, right_off) in enumerate(g_batch):
+                if right_off - left_off <= COLLISION_REFINE_TOLERANCE_SECONDS:
+                    states.append({
+                        "pair_idx": pair_idx,
+                        "t_start": t_start,
+                        "a": left_off,
+                        "b": right_off,
+                        "cand_off": 0.5 * (left_off + right_off),
+                        "status": "converged",
+                        "tol": right_off - left_off,
+                        "done": True,
+                    })
+                elif (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic or eval_counter[0] + 4 > max_evals:
                     refinement_failures += 1
                     unresolved_count += 1
-                    unresolved_pair_indices.add(st["pair_idx"])
-                    st["done"] = True
-                    continue
-                rc = pbc - pac
-                rd = pbd - pad
-                st["fc"] = float(np.dot(rc, rc))
-                st["fd"] = float(np.dot(rd, rd))
-                active_gs.append(idx_g)
+                    unresolved_pair_indices.add(pair_idx)
+                    states.append({"done": True, "cand_off": None})
+                else:
+                    c_sec = right_off - GOLDEN_RATIO * (right_off - left_off)
+                    d_sec = left_off + GOLDEN_RATIO * (right_off - left_off)
+                    states.append({
+                        "pair_idx": pair_idx,
+                        "t_start": t_start,
+                        "a": left_off,
+                        "b": right_off,
+                        "c": c_sec,
+                        "d": d_sec,
+                        "fc": 0.0,
+                        "fd": 0.0,
+                        "cand_off": None,
+                        "status": "max_iterations",
+                        "tol": right_off - left_off,
+                        "done": False,
+                    })
+                    ready_for_init.append(idx_g)
 
-            for _ in range(45):
-                next_active: List[int] = []
-                req_wave: Dict[int, set] = {}
-                probe_info: List[Tuple[int, bool, float]] = []
+            if ready_for_init:
+                req_init: Dict[int, set] = {}
+                for idx_g in ready_for_init:
+                    st = states[idx_g]
+                    ia, ib = pairs[st["pair_idx"]]
+                    tc = st["t_start"] + timedelta(seconds=float(st["c"]))
+                    td = st["t_start"] + timedelta(seconds=float(st["d"]))
+                    req_init.setdefault(ia, set()).update((tc, td))
+                    req_init.setdefault(ib, set()).update((tc, td))
+                _batch_eval_missing(req_init, evaluator, state_cache, eval_counter, records=sgp4_recs)
+
+                active_gs: List[int] = []
+                for idx_g in ready_for_init:
+                    st = states[idx_g]
+                    ia, ib = pairs[st["pair_idx"]]
+                    tc = st["t_start"] + timedelta(seconds=float(st["c"]))
+                    td = st["t_start"] + timedelta(seconds=float(st["d"]))
+                    pac, _, okac = state_cache[(ia, tc)]
+                    pbc, _, okbc = state_cache[(ib, tc)]
+                    pad, _, okad = state_cache[(ia, td)]
+                    pbd, _, okbd = state_cache[(ib, td)]
+                    if not (okac and okbc and okad and okbd):
+                        refinement_failures += 1
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(st["pair_idx"])
+                        st["done"] = True
+                        continue
+                    rc = pbc - pac
+                    rd = pbd - pad
+                    st["fc"] = float(np.dot(rc, rc))
+                    st["fd"] = float(np.dot(rd, rd))
+                    active_gs.append(idx_g)
+
+                for _ in range(45):
+                    next_active: List[int] = []
+                    req_wave: Dict[int, set] = {}
+                    probe_info: List[Tuple[int, bool, float]] = []
+
+                    for idx_g in active_gs:
+                        st = states[idx_g]
+                        if (st["b"] - st["a"]) <= COLLISION_REFINE_TOLERANCE_SECONDS:
+                            st["cand_off"] = 0.5 * (st["a"] + st["b"])
+                            st["status"] = "converged"
+                            st["tol"] = st["b"] - st["a"]
+                            st["done"] = True
+                            continue
+                        if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic or eval_counter[0] + 2 > max_evals:
+                            refinement_failures += 1
+                            unresolved_count += 1
+                            unresolved_pair_indices.add(st["pair_idx"])
+                            st["done"] = True
+                            continue
+                        if st["fc"] < st["fd"]:
+                            st["b"] = st["d"]
+                            st["d"] = st["c"]
+                            st["fd"] = st["fc"]
+                            new_c = st["b"] - GOLDEN_RATIO * (st["b"] - st["a"])
+                            st["c"] = new_c
+                            t_probe = st["t_start"] + timedelta(seconds=float(new_c))
+                            ia, ib = pairs[st["pair_idx"]]
+                            req_wave.setdefault(ia, set()).add(t_probe)
+                            req_wave.setdefault(ib, set()).add(t_probe)
+                            probe_info.append((idx_g, True, new_c))
+                        else:
+                            st["a"] = st["c"]
+                            st["c"] = st["d"]
+                            st["fc"] = st["fd"]
+                            new_d = st["a"] + GOLDEN_RATIO * (st["b"] - st["a"])
+                            st["d"] = new_d
+                            t_probe = st["t_start"] + timedelta(seconds=float(new_d))
+                            ia, ib = pairs[st["pair_idx"]]
+                            req_wave.setdefault(ia, set()).add(t_probe)
+                            req_wave.setdefault(ib, set()).add(t_probe)
+                            probe_info.append((idx_g, False, new_d))
+
+                    if not probe_info:
+                        break
+                    _batch_eval_missing(req_wave, evaluator, state_cache, eval_counter, records=sgp4_recs)
+                    for idx_g, is_c, off_val in probe_info:
+                        st = states[idx_g]
+                        ia, ib = pairs[st["pair_idx"]]
+                        t_probe = st["t_start"] + timedelta(seconds=float(off_val))
+                        pa_p, _, oka = state_cache[(ia, t_probe)]
+                        pb_p, _, okb = state_cache[(ib, t_probe)]
+                        if not (oka and okb):
+                            refinement_failures += 1
+                            unresolved_count += 1
+                            unresolved_pair_indices.add(st["pair_idx"])
+                            st["done"] = True
+                            continue
+                        r_p = pb_p - pa_p
+                        val = float(np.dot(r_p, r_p))
+                        if is_c:
+                            st["fc"] = val
+                        else:
+                            st["fd"] = val
+                        next_active.append(idx_g)
+                    active_gs = next_active
+                    if not active_gs:
+                        break
 
                 for idx_g in active_gs:
                     st = states[idx_g]
-                    if (st["b"] - st["a"]) <= COLLISION_REFINE_TOLERANCE_SECONDS:
+                    if not st["done"]:
+                        width = st["b"] - st["a"]
                         st["cand_off"] = 0.5 * (st["a"] + st["b"])
-                        st["status"] = "converged"
-                        st["tol"] = st["b"] - st["a"]
+                        st["tol"] = width
+                        st["status"] = "converged" if width <= COLLISION_REFINE_TOLERANCE_SECONDS else "max_iterations"
                         st["done"] = True
-                        continue
-                    if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic or eval_counter[0] + 2 > max_evals:
-                        refinement_failures += 1
-                        unresolved_count += 1
-                        unresolved_pair_indices.add(st["pair_idx"])
-                        st["done"] = True
-                        continue
-                    if st["fc"] < st["fd"]:
-                        st["b"] = st["d"]
-                        st["d"] = st["c"]
-                        st["fd"] = st["fc"]
-                        new_c = st["b"] - GOLDEN_RATIO * (st["b"] - st["a"])
-                        st["c"] = new_c
-                        t_probe = st["t_start"] + timedelta(seconds=float(new_c))
-                        ia, ib = pairs[st["pair_idx"]]
-                        req_wave.setdefault(ia, set()).add(t_probe)
-                        req_wave.setdefault(ib, set()).add(t_probe)
-                        probe_info.append((idx_g, True, new_c))
-                    else:
-                        st["a"] = st["c"]
-                        st["c"] = st["d"]
-                        st["fc"] = st["fd"]
-                        new_d = st["a"] + GOLDEN_RATIO * (st["b"] - st["a"])
-                        st["d"] = new_d
-                        t_probe = st["t_start"] + timedelta(seconds=float(new_d))
-                        ia, ib = pairs[st["pair_idx"]]
-                        req_wave.setdefault(ia, set()).add(t_probe)
-                        req_wave.setdefault(ib, set()).add(t_probe)
-                        probe_info.append((idx_g, False, new_d))
 
-                if not probe_info:
-                    break
-                _batch_eval_missing(req_wave, evaluator, state_cache, eval_counter, records=sgp4_recs)
-                for idx_g, is_c, off_val in probe_info:
-                    st = states[idx_g]
+            final_eval_req: Dict[int, set] = {}
+            final_items: List[Dict[str, Any]] = []
+            for st in states:
+                if st.get("cand_off") is not None:
                     ia, ib = pairs[st["pair_idx"]]
-                    t_probe = st["t_start"] + timedelta(seconds=float(off_val))
-                    pa_p, _, oka = state_cache[(ia, t_probe)]
-                    pb_p, _, okb = state_cache[(ib, t_probe)]
+                    t_fin = st["t_start"] + timedelta(seconds=float(st["cand_off"]))
+                    final_eval_req.setdefault(ia, set()).add(t_fin)
+                    final_eval_req.setdefault(ib, set()).add(t_fin)
+                    final_items.append(st)
+
+            if final_items:
+                _batch_eval_missing(final_eval_req, evaluator, state_cache, eval_counter, records=sgp4_recs)
+                for st in final_items:
+                    pair_idx = st["pair_idx"]
+                    ia, ib = pairs[pair_idx]
+                    tca_utc = st["t_start"] + timedelta(seconds=float(st["cand_off"]))
+                    pa0, va0, oka = state_cache[(ia, tca_utc)]
+                    pb0, vb0, okb = state_cache[(ib, tca_utc)]
                     if not (oka and okb):
                         refinement_failures += 1
                         unresolved_count += 1
-                        unresolved_pair_indices.add(st["pair_idx"])
-                        st["done"] = True
+                        unresolved_pair_indices.add(pair_idx)
                         continue
-                    r_p = pb_p - pa_p
-                    val = float(np.dot(r_p, r_p))
-                    if is_c:
-                        st["fc"] = val
-                    else:
-                        st["fd"] = val
-                    next_active.append(idx_g)
-                active_gs = next_active
-                if not active_gs:
-                    break
-
-            for idx_g in active_gs:
-                st = states[idx_g]
-                if not st["done"]:
-                    width = st["b"] - st["a"]
-                    st["cand_off"] = 0.5 * (st["a"] + st["b"])
-                    st["tol"] = width
-                    st["status"] = "converged" if width <= COLLISION_REFINE_TOLERANCE_SECONDS else "max_iterations"
-                    st["done"] = True
-
-        final_eval_req: Dict[int, set] = {}
-        final_items: List[Dict[str, Any]] = []
-        for st in states:
-            if st.get("cand_off") is not None:
-                ia, ib = pairs[st["pair_idx"]]
-                t_fin = st["t_start"] + timedelta(seconds=float(st["cand_off"]))
-                final_eval_req.setdefault(ia, set()).add(t_fin)
-                final_eval_req.setdefault(ib, set()).add(t_fin)
-                final_items.append(st)
-
-        if final_items:
-            _batch_eval_missing(final_eval_req, evaluator, state_cache, eval_counter, records=sgp4_recs)
-            for st in final_items:
-                pair_idx = st["pair_idx"]
-                ia, ib = pairs[pair_idx]
-                tca_utc = st["t_start"] + timedelta(seconds=float(st["cand_off"]))
-                pa0, va0, oka = state_cache[(ia, tca_utc)]
-                pb0, vb0, okb = state_cache[(ib, tca_utc)]
-                if not (oka and okb):
-                    refinement_failures += 1
-                    unresolved_count += 1
-                    unresolved_pair_indices.add(pair_idx)
-                    continue
-                r_rel = pb0 - pa0
-                v_rel = vb0 - va0
-                sep = float(np.linalg.norm(r_rel))
-                rel_speed = float(np.linalg.norm(v_rel))
-                if not (math.isfinite(sep) and math.isfinite(rel_speed)):
-                    refinement_failures += 1
-                    unresolved_count += 1
-                    unresolved_pair_indices.add(pair_idx)
-                    continue
-                if sep <= threshold_km + THRESHOLD_BOUNDARY_EPSILON_KM:
-                    status_a = origins_by_cat.get(selected[ia].category, DataSourceStatus.UNAVAILABLE)
-                    status_b = origins_by_cat.get(selected[ib].category, DataSourceStatus.UNAVAILABLE)
-                    obj_a_state, w_a = _build_object_state(selected[ia], pa0, va0, tca_utc, status_a)
-                    obj_b_state, w_b = _build_object_state(selected[ib], pb0, vb0, tca_utc, status_b)
-                    ev_warns = [w for w in (w_a, w_b) if w]
-                    t_until = (tca_utc - eval_ref_time).total_seconds()
-                    ev_id = hashlib.sha256(
-                        f"{dataset_id}:{obj_a_state.norad_cat_id}:{obj_b_state.norad_cat_id}:{tca_utc.isoformat()}".encode("utf-8")
-                    ).hexdigest()[:16]
-                    events.append(
-                        ConjunctionEvent(
-                            event_id=ev_id,
-                            dataset_id=dataset_id,
-                            tca_utc=tca_utc,
-                            minimum_separation_km=sep,
-                            relative_speed_km_s=rel_speed,
-                            relative_position_gcrs_km=CartesianPosition(
-                                x_km=float(r_rel[0]), y_km=float(r_rel[1]), z_km=float(r_rel[2])
-                            ),
-                            relative_velocity_gcrs_km_s=CartesianVelocity(
-                                vx_km_s=float(v_rel[0]),
-                                vy_km_s=float(v_rel[1]),
-                                vz_km_s=float(v_rel[2]),
-                                speed_km_s=rel_speed,
-                            ),
-                            time_until_tca_seconds=t_until,
-                            has_passed=t_until < 0.0,
-                            refinement_status=st["status"],
-                            achieved_tolerance_seconds=st["tol"],
-                            is_boundary_constrained=(
-                                abs((tca_utc - screen_start).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
-                                or abs((screen_end - tca_utc).total_seconds()) <= COLLISION_REFINE_TOLERANCE_SECONDS
-                            ),
-                            object_a=obj_a_state,
-                            object_b=obj_b_state,
-                            warnings=ev_warns,
-                        )
+                    _emit_conjunction_event(
+                        pair_idx,
+                        tca_utc,
+                        pa0,
+                        va0,
+                        pb0,
+                        vb0,
+                        st["status"],
+                        st["tol"],
                     )
+        golden_brackets.clear()
+
+    def _refine_tier(tier_candidates: Sequence[Tuple[int, int, int, bool]]) -> None:
+        nonlocal subdivided_count, unresolved_count
+        if not tier_candidates:
+            return
+        subdiv_queue: List[Tuple[int, datetime, float, float, int]] = []
+        for pair_idx, interval_idx, init_depth, _ in tier_candidates:
+            t_start = coarse_times[interval_idx]
+            t_end = coarse_times[interval_idx + 1]
+            dt_sec = (t_end - t_start).total_seconds()
+            if dt_sec > 0:
+                subdiv_queue.append((pair_idx, t_start, 0.0, dt_sec, init_depth))
+
+        flat_checks: List[Tuple[int, datetime, float, float]] = []
+        golden_brackets: List[Tuple[int, datetime, float, float]] = []
+        subdiv_batch_size = 128
+
+        while subdiv_queue:
+            if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
+                for item in subdiv_queue:
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(item[0])
+                subdiv_queue.clear()
+                break
+
+            batch = subdiv_queue[:subdiv_batch_size]
+            subdiv_queue = subdiv_queue[subdiv_batch_size:]
+
+            if eval_counter[0] + 2 > max_evals:
+                for item in batch:
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(item[0])
+                for item in subdiv_queue:
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(item[0])
+                subdiv_queue.clear()
+                break
+
+            req_by_obj: Dict[int, set] = {}
+            batch_grid_times: List[Tuple[np.ndarray, List[datetime]]] = []
+            for pair_idx, t_start, a_off, b_off, _ in batch:
+                idx_a, idx_b = pairs[pair_idx]
+                offsets = np.linspace(a_off, b_off, 9)
+                t_list = [t_start + timedelta(seconds=float(off)) for off in offsets]
+                batch_grid_times.append((offsets, t_list))
+                sa = req_by_obj.setdefault(idx_a, set())
+                sa.update(t_list)
+                sb = req_by_obj.setdefault(idx_b, set())
+                sb.update(t_list)
+
+            _batch_eval_missing(req_by_obj, evaluator, state_cache, eval_counter, records=sgp4_recs)
+
+            next_children: List[Tuple[int, datetime, float, float, int]] = []
+            for (pair_idx, t_start, a_off, b_off, depth), (offsets, t_list) in zip(batch, batch_grid_times):
+                span = b_off - a_off
+                if span <= 0:
+                    continue
+                if eval_counter[0] > max_evals or (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(pair_idx)
+                    continue
+
+                subdivided_count += 1
+                idx_a, idx_b = pairs[pair_idx]
+                pa_s = np.empty((9, 3), dtype=np.float64)
+                va_s = np.empty((9, 3), dtype=np.float64)
+                pb_s = np.empty((9, 3), dtype=np.float64)
+                vb_s = np.empty((9, 3), dtype=np.float64)
+                valid = np.zeros(9, dtype=bool)
+                for k, t_dt in enumerate(t_list):
+                    pa_k, va_k, oka = state_cache[(idx_a, t_dt)]
+                    pb_k, vb_k, okb = state_cache[(idx_b, t_dt)]
+                    pa_s[k] = pa_k
+                    va_s[k] = va_k
+                    pb_s[k] = pb_k
+                    vb_s[k] = vb_k
+                    valid[k] = oka and okb
+
+                if not valid.any():
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(pair_idx)
+                    continue
+
+                if not valid.all():
+                    if depth < COLLISION_MAX_SUBDIVISION_DEPTH and span > COLLISION_MIN_SUBDIVISION_INTERVAL_SECONDS * 2:
+                        mid = 0.5 * (a_off + b_off)
+                        next_children.append((pair_idx, t_start, a_off, mid, depth + 1))
+                        next_children.append((pair_idx, t_start, mid, b_off, depth + 1))
+                    else:
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(pair_idx)
+                    continue
+
+                r_rel_s = pb_s - pa_s
+                d2 = np.sum(r_rel_s * r_rel_s, axis=1)
+
+                if np.nanmax(d2) - np.nanmin(d2) <= 1e-9:
+                    flat_checks.append((pair_idx, t_start, 0.5 * (a_off + b_off), span))
+                    continue
+
+                sub_dt = span / 8.0
+                v_rel_s = vb_s - va_s
+                dv_sub = float(np.max(np.linalg.norm(v_rel_s[1:] - v_rel_s[:-1], axis=1)))
+                r_min_s = float(min(np.min(np.linalg.norm(pa_s, axis=1)), np.min(np.linalg.norm(pb_s, axis=1))))
+                in_orb = r_min_s >= R_EARTH_MIN_KM
+
+                if in_orb:
+                    d_sub_min = float(np.sqrt(np.min(d2)))
+                    a_tidal_s = 1.5 * (2.0 * MU_EARTH_KM3_S2 / (R_EARTH_MIN_KM ** 3)) * min(d_sub_min + 200.0, 2000.0) + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2
+                    a_sub = max(a_tidal_s, 2.0 * dv_sub / max(sub_dt, 1e-6))
+                else:
+                    a_sub = max(0.05, 4.0 * dv_sub / max(sub_dt, 1e-6))
+
+                sub_err = 0.125 * a_sub * (sub_dt ** 2)
+                dr_s = r_rel_s[1:] - r_rel_s[:-1]
+                dr_s_sq = np.sum(dr_s * dr_s, axis=1)
+                dot_s = np.sum(r_rel_s[:-1] * dr_s, axis=1)
+                s_sub = np.where(dr_s_sq > 1e-18, np.clip(-dot_s / np.maximum(dr_s_sq, 1e-18), 0.0, 1.0), 0.0)
+                seg_min_sq = float(np.min(np.sum((r_rel_s[:-1] + s_sub[:, None] * dr_s) ** 2, axis=1)))
+
+                if seg_min_sq > (threshold_km + sub_err) ** 2 and (in_orb or dv_sub > 0.0):
+                    continue
+
+                if sub_dt > 10.0 and seg_min_sq <= (threshold_km + sub_err + 2.0) ** 2 and depth < 2:
+                    mid = 0.5 * (a_off + b_off)
+                    next_children.append((pair_idx, t_start, a_off, mid, depth + 1))
+                    next_children.append((pair_idx, t_start, mid, b_off, depth + 1))
+                    continue
+
+                rdot_s = np.sum(r_rel_s * v_rel_s, axis=1)
+                bracket_set = set()
+                for k in range(len(d2) - 1):
+                    if rdot_s[k] <= 0.0 <= rdot_s[k + 1] and (rdot_s[k] < 0.0 or rdot_s[k + 1] > 0.0):
+                        bracket_set.add((float(offsets[k]), float(offsets[k + 1])))
+
+                for k in range(len(d2)):
+                    is_local = False
+                    if k == 0:
+                        if d2[0] < d2[1] or (d2[0] == d2[1] and len(d2) > 2 and d2[0] <= d2[2]):
+                            is_local = True
+                    elif k == len(d2) - 1:
+                        if d2[-1] < d2[-2] or (d2[-1] == d2[-2] and len(d2) > 2 and d2[-1] <= d2[-3]):
+                            is_local = True
+                    else:
+                        if d2[k] <= d2[k - 1] and d2[k] <= d2[k + 1] and (d2[k] < d2[k - 1] or d2[k] < d2[k + 1]):
+                            is_local = True
+                    if is_local:
+                        left_off = float(offsets[max(0, k - 1)])
+                        right_off = float(offsets[min(len(offsets) - 1, k + 1)])
+                        bracket_set.add((left_off, right_off))
+
+                for left_off, right_off in sorted(bracket_set):
+                    golden_brackets.append((pair_idx, t_start, left_off, right_off))
+
+            if next_children:
+                subdiv_queue = next_children + subdiv_queue
+
+            if len(golden_brackets) >= 128:
+                _flush_golden_brackets(golden_brackets)
+
+        _flush_flat_checks(flat_checks)
+        _flush_golden_brackets(golden_brackets)
+
+    _refine_tier(spacecraft_candidates)
+    _refine_tier(debris_candidates)
 
     if refinement_failures > 0:
         warnings.append(f"{refinement_failures} candidate refinement(s) failed.")
@@ -1827,8 +1859,16 @@ def _register_trusted_screening_evidence(
     by_norad = {r.norad_cat_id: r for r in selected}
     with _evidence_lock:
         max_entries = max(1, config.MANEUVER_MAX_EVIDENCE_ENTRIES)
-        prioritized = list(events[:max_entries])
-        # Register lowest-priority first so the closest (top) events sit at the MRU end and never self-evict
+        maneuverable_evs = [
+            ev for ev in events
+            if ev.object_a.category != SatelliteCategory.DEBRIS or ev.object_b.category != SatelliteCategory.DEBRIS
+        ]
+        passive_evs = [
+            ev for ev in events
+            if ev.object_a.category == SatelliteCategory.DEBRIS and ev.object_b.category == SatelliteCategory.DEBRIS
+        ]
+        prioritized = (maneuverable_evs + passive_evs)[:max_entries]
+        # Register lowest-priority first so maneuverable/closest events sit at the MRU end and never self-evict
         for ev in reversed(prioritized):
             rec_a = by_norad.get(ev.object_a.norad_cat_id)
             rec_b = by_norad.get(ev.object_b.norad_cat_id)

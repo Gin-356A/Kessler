@@ -54,7 +54,7 @@ function DashboardShell() {
     setActiveTab,
     selectedNoradId,
     secondaryNoradId,
-    selectSatellite,
+    clearSelection,
     clockMode,
     isPlaying,
     setIsPlaying,
@@ -63,6 +63,7 @@ function DashboardShell() {
     syncBackendReferenceTime,
     setPlaybackWindow,
     backendReferenceTimeMs,
+    realtimeAnchorMs,
     triggerCameraReset,
     triggerFlyTo,
     setLeftPanelOpen,
@@ -79,18 +80,28 @@ function DashboardShell() {
   const collisionSummaryQ = useCollisionSummaryQuery();
 
   const offlineMode = Boolean(summaryQ.data?.offline_mode);
+  const serverFixedDemo =
+    offlineMode || backendReferenceTimeMs !== null;
   const positionsAtParam =
-    clockMode === 'demonstration' && backendReferenceTimeMs !== null
-      ? new Date(backendReferenceTimeMs).toISOString()
-      : null;
+    clockMode === 'realtime'
+      ? realtimeAnchorMs !== null && serverFixedDemo
+        ? new Date(realtimeAnchorMs).toISOString()
+        : null
+      : backendReferenceTimeMs !== null
+        ? new Date(backendReferenceTimeMs).toISOString()
+        : null;
 
   const positionsQ = useOrbitPositionsQuery({
     limit: frontendEnv.defaultPositionsLimit,
     at: positionsAtParam,
-    realtimePoll: clockMode === 'realtime' && !offlineMode,
+    realtimePoll: clockMode === 'realtime',
   });
 
-  const singlePosQ = useSingleOrbitPositionQuery(selectedNoradId, positionsAtParam);
+  const singlePosQ = useSingleOrbitPositionQuery(
+    selectedNoradId,
+    positionsAtParam,
+    clockMode === 'realtime',
+  );
   const trajectoryQ = useOrbitTrajectoryQuery({
     noradId: selectedNoradId,
     startTime: positionsAtParam,
@@ -174,8 +185,12 @@ function DashboardShell() {
         triggerCameraReset();
       } else if ((e.key === 'f' || e.key === 'F') && activeTab === 'earth-orbit' && selectedNoradId !== null) {
         triggerFlyTo();
-      } else if (e.key === 'Escape' && activeTab === 'earth-orbit' && selectedNoradId !== null) {
-        selectSatellite(null);
+      } else if (
+        e.key === 'Escape' &&
+        activeTab === 'earth-orbit' &&
+        (selectedNoradId !== null || secondaryNoradId !== null)
+      ) {
+        clearSelection();
       }
     };
 
@@ -188,7 +203,8 @@ function DashboardShell() {
     isPlaying,
     playbackWindow,
     selectedNoradId,
-    selectSatellite,
+    secondaryNoradId,
+    clearSelection,
     setIsPlaying,
     setLeftPanelOpen,
     triggerCameraReset,
@@ -229,33 +245,37 @@ function DashboardShell() {
   const showSharedEarth = isLanding || activeTab === 'earth-orbit';
 
   return (
-    <div className="airglow-canvas flex min-h-screen flex-col text-[#0B1220]">
-      {!isLanding ? (
-        <TopNavBar
-          health={healthQ.data}
-          readiness={readinessQ.data}
-          healthError={healthQ.isError}
-          isFetchingHealth={healthQ.isFetching}
-          offlineMode={offlineMode}
-          dataSourceStatus={dataSourceStatus}
-          freshness={freshness}
-          summary={summaryQ.data}
-          aiStatus={aiStatusQ.data}
-          knowledgeStatus={knowledgeStatusQ.data}
-        />
-      ) : null}
+    <div
+      className={
+        activeTab === 'earth-orbit'
+          ? 'airglow-canvas flex min-h-dvh lg:h-dvh lg:overflow-hidden flex-col text-[#0B1220]'
+          : 'airglow-canvas flex min-h-screen flex-col text-[#0B1220]'
+      }
+    >
+      <TopNavBar
+        health={healthQ.data}
+        readiness={readinessQ.data}
+        healthError={healthQ.isError}
+        isFetchingHealth={healthQ.isFetching}
+        offlineMode={offlineMode}
+        dataSourceStatus={dataSourceStatus}
+        freshness={freshness}
+        summary={summaryQ.data}
+        aiStatus={aiStatusQ.data}
+        knowledgeStatus={knowledgeStatusQ.data}
+      />
 
       <CommandPalette satellites={satellites} />
 
-      <div className="flex flex-1 flex-col min-w-0">
-        <main className="flex flex-1 flex-col min-w-0">
+      <div className="flex flex-1 min-h-0 flex-col min-w-0">
+        <main className="flex flex-1 min-h-0 flex-col min-w-0">
           {/* Persistent single CesiumJS Earth shared seamlessly between Landing narrative and Orbital Picture */}
           {showSharedEarth ? (
             <div
               className={
                 isLanding
-                  ? 'fixed inset-0 z-0 pointer-events-none hidden md:flex md:flex-col'
-                  : 'relative flex-1 flex flex-col lg:h-[calc(100dvh-96px)] lg:mx-5 lg:mb-4 lg:rounded-2xl lg:overflow-hidden lg:bg-[#000000] lg:isolate z-0'
+                  ? 'fixed inset-x-0 bottom-0 top-[94px] z-0 pointer-events-none hidden md:flex md:flex-col'
+                  : 'relative flex-1 min-h-0 flex flex-col lg:mx-5 lg:mb-4 lg:rounded-2xl lg:overflow-hidden lg:bg-[#000000] lg:isolate z-0'
               }
             >
               <GlobeErrorBoundary>
@@ -267,7 +287,7 @@ function DashboardShell() {
                   className={
                     isLanding
                       ? 'h-full w-full'
-                      : 'mx-3 mt-1 rounded-2xl overflow-hidden bg-[#000000] flex-none h-[42dvh] min-h-[300px] lg:flex-1 lg:m-0 lg:h-full'
+                      : 'mx-3 mt-1 rounded-2xl overflow-hidden bg-[#000000] flex-none h-[44dvh] min-h-[240px] lg:flex-1 lg:min-h-0 lg:m-0 lg:h-full'
                   }
                 />
               </GlobeErrorBoundary>

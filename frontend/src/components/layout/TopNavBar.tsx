@@ -8,13 +8,13 @@ import {
   ChevronDown,
   ExternalLink,
   FileText,
+  Film,
   Globe2,
   HelpCircle,
   Link2,
   Menu,
   MoreHorizontal,
   Orbit,
-  RotateCcw,
   Search,
   ShieldAlert,
   X,
@@ -61,6 +61,7 @@ const PRIMARY_NAV_ITEMS: NavItemDef[] = [
   { id: 'conjunctions', label: 'Conjunctions', icon: ShieldAlert },
   { id: 'maneuvers', label: 'Maneuvers', icon: Orbit },
   { id: 'flight-director', label: 'Flight Director', icon: Bot },
+  { id: 'landing', label: 'Intro', icon: Film },
 ];
 
 const MORE_NAV_ITEMS: NavItemDef[] = [
@@ -193,10 +194,11 @@ export function TopNavBar({
       </a>
 
       <div className="glass-nav pointer-events-auto mx-auto max-w-[1680px] rounded-2xl px-3 sm:px-4 py-1.5 flex items-center justify-between gap-3">
-        {/* Left: Kessler Ink Brand Mark */}
+        {/* Left: Kessler Ink Brand Mark (opens Orbital Intro showcase) */}
         <button
           type="button"
-          onClick={() => handleSelectTab('earth-orbit')}
+          onClick={() => handleSelectTab('landing')}
+          aria-label="Kessler orbital story and animation"
           className="min-h-14 flex items-center gap-3 px-1.5 shrink-0 cursor-pointer text-left group rounded-xl"
         >
           <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#0B1220]/15 bg-[#0B1220] text-[#FFFFFF] group-hover:bg-[#1E293B] transition-colors">
@@ -218,7 +220,7 @@ export function TopNavBar({
             <span className="block font-display text-lg font-semibold tracking-tight text-[#0B1220]">
               Kessler
             </span>
-            <span className="hidden sm:block text-sm text-[#3B4558]">
+            <span className="hidden xl:block text-sm text-[#3B4558]">
               Orbital surveillance
             </span>
           </div>
@@ -227,7 +229,7 @@ export function TopNavBar({
         {/* Center: Primary navigation items (h >= 48px, shared active frosted glass pill) */}
         <nav
           aria-label="Primary"
-          className="hidden lg:flex items-center gap-1.5 rounded-2xl bg-[#FFFFFF]/80 p-1 border border-[#0B1220]/12"
+          className="hidden lg:flex items-center gap-0.5 xl:gap-1.5 rounded-2xl bg-[#FFFFFF]/80 p-1 border border-[#0B1220]/12"
         >
           {PRIMARY_NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
@@ -239,7 +241,7 @@ export function TopNavBar({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => handleSelectTab(item.id)}
                 className={cn(
-                  'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-2 rounded-[14px] px-4 text-base whitespace-nowrap cursor-pointer',
+                  'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-1.5 xl:gap-2 rounded-[14px] px-2.5 xl:px-4 text-sm xl:text-base whitespace-nowrap cursor-pointer',
                   active ? 'text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                 )}
               >
@@ -292,7 +294,7 @@ export function TopNavBar({
               data-active={moreActive ? 'true' : undefined}
               onClick={() => setMoreOpen((v) => !v)}
               className={cn(
-                'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-2 rounded-[14px] px-4 text-base whitespace-nowrap cursor-pointer',
+                'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-1.5 xl:gap-2 rounded-[14px] px-2.5 xl:px-4 text-sm xl:text-base whitespace-nowrap cursor-pointer',
                 moreActive
                   ? 'glass-active-pill text-[#0B1220] font-semibold'
                   : moreOpen
@@ -342,14 +344,6 @@ export function TopNavBar({
                         </button>
                       );
                     })}
-                    <button
-                      type="button"
-                      onClick={() => handleSelectTab('landing')}
-                      className="min-h-12 flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-base text-[#0B1220] hover:bg-[#FFFFFF] cursor-pointer transition-colors"
-                    >
-                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                      <span>Replay intro</span>
-                    </button>
                     <button
                       type="button"
                       aria-pressed={landingStillMode}
@@ -455,6 +449,9 @@ export function TopNavBar({
                         <ExternalLink className="h-3.5 w-3.5 text-[#3B4558]" aria-hidden="true" />
                       </a>
                     </div>
+                    <p className="px-3 pt-1 text-xs text-[#3B4558]">
+                      Credits: NASA&apos;s Scientific Visualization Studio (intro video).
+                    </p>
                   </div>
                 </motion.div>
               ) : null}
@@ -469,11 +466,11 @@ export function TopNavBar({
             variant="default"
             onClick={() => setCommandPaletteOpen(true)}
             aria-label="Search objects and pages (Ctrl+K)"
-            className="gap-2.5 px-4"
+            className="gap-2 px-3 xl:px-4"
           >
             <Search className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
-            <span className="hidden sm:inline">Search</span>
-            <kbd className="hidden md:inline rounded border border-[#0B1220]/20 bg-[#F3F5F9] px-1.5 py-0.5 text-sm text-[#3B4558] tabular-nums">
+            <span className="hidden sm:inline lg:hidden xl:inline">Search</span>
+            <kbd className="hidden xl:inline rounded border border-[#0B1220]/20 bg-[#F3F5F9] px-1.5 py-0.5 text-sm text-[#3B4558] tabular-nums">
               Ctrl K
             </kbd>
           </Button>
@@ -532,14 +529,6 @@ export function TopNavBar({
                 </button>
               );
             })}
-            <button
-              type="button"
-              onClick={() => handleSelectTab('landing')}
-              className="min-h-12 flex w-full items-center gap-2.5 rounded-xl px-4 py-3 text-left text-base text-[#0B1220] hover:bg-[#FFFFFF] cursor-pointer"
-            >
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              <span>Replay intro</span>
-            </button>
             <button
               type="button"
               aria-pressed={landingStillMode}
@@ -601,6 +590,9 @@ export function TopNavBar({
                 <ExternalLink className="h-4 w-4 text-[#3B4558]" aria-hidden="true" />
               </a>
             </div>
+            <p className="px-1 pt-0.5 text-xs text-[#3B4558]">
+              Credits: NASA&apos;s Scientific Visualization Studio (intro video).
+            </p>
           </motion.nav>
         ) : null}
       </AnimatePresence>

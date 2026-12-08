@@ -14,6 +14,7 @@ const SPEEDS: PlaybackSpeed[] = [1, 10, 60, 300];
 
 export function ClockControlsBar({ offlineMode }: { offlineMode: boolean }) {
   const {
+    selectedNoradId,
     clockMode,
     setClockMode,
     simulationTimeMs,
@@ -27,6 +28,11 @@ export function ClockControlsBar({ offlineMode }: { offlineMode: boolean }) {
   } = useMissionControl();
 
   const prefersReduced = useReducedMotion();
+
+  if (selectedNoradId === null) {
+    return null;
+  }
+
   const canPlayback = Boolean(playbackWindow && playbackWindow.endMs > playbackWindow.startMs);
   const progressPct =
     playbackWindow && playbackWindow.endMs > playbackWindow.startMs
@@ -49,20 +55,24 @@ export function ClockControlsBar({ offlineMode }: { offlineMode: boolean }) {
         className="grid grid-cols-3 w-full sm:inline-flex sm:w-auto rounded-2xl border border-[#0B1220]/14 bg-[#FFFFFF]/80 p-1 gap-1"
       >
         {(['realtime', 'demonstration', 'playback'] as SimulationClockMode[]).map((m) => {
-          const disabled = (m === 'realtime' && offlineMode) || (m === 'playback' && !canPlayback);
+          const disabled = m === 'playback' && !canPlayback;
           const active = clockMode === m;
-          const disabledHint =
-            m === 'realtime' && offlineMode
-              ? 'Real-time UTC is unavailable in offline snapshot mode'
-              : m === 'playback' && !canPlayback
-                ? 'Select an object in Orbital Picture to load trajectory playback'
-                : undefined;
+          const buttonTitle =
+            m === 'playback' && !canPlayback
+              ? 'Waiting for selected object trajectory to enable playback'
+              : m === 'realtime'
+                ? offlineMode
+                  ? 'Track live UTC using SGP4 on cached orbital elements (live CelesTrak sync paused offline)'
+                  : 'Follow live UTC clock and refresh orbital positions every 30 s'
+                : m === 'demonstration'
+                  ? 'Pin globe and telemetry to the backend reference snapshot'
+                  : 'Play or scrub along the selected object trajectory';
           return (
             <button
               key={m}
               type="button"
               disabled={disabled}
-              title={disabledHint}
+              title={buttonTitle}
               onClick={() => setClockMode(m)}
               aria-pressed={active}
               className={cn(
@@ -104,7 +114,12 @@ export function ClockControlsBar({ offlineMode }: { offlineMode: boolean }) {
             size="sm"
             variant="primary"
             className="px-4"
-            onClick={() => setIsPlaying(!isPlaying)}
+            onClick={() => {
+              if (!isPlaying && simulationTimeMs >= playbackWindow.endMs - 500) {
+                seekSimulationTime(playbackWindow.startMs);
+              }
+              setIsPlaying(!isPlaying);
+            }}
             aria-label={isPlaying ? 'Pause playback' : 'Play trajectory'}
             title="Play or pause (Space)"
           >
