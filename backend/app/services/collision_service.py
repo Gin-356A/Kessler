@@ -720,6 +720,7 @@ def _broad_phase_screen_window(
     cancel_event: Optional[threading.Event] = None,
     broadphase_mode: Optional[str] = None,
     diag_acc: Optional[Dict[str, float]] = None,
+    pair_arr: Optional[np.ndarray] = None,
 ) -> bool:
     num_pairs = len(pairs)
     num_intervals = len(dt_seconds)
@@ -727,7 +728,8 @@ def _broad_phase_screen_window(
     if num_pairs == 0 or num_intervals == 0:
         return False
 
-    pair_arr = np.asarray(pairs, dtype=np.int32)
+    if pair_arr is None:
+        pair_arr = np.asarray(pairs, dtype=np.int32)
     r_mag_all = np.where(valid_mask, np.sqrt(np.sum(pos_km * pos_km, axis=2)), np.nan)
     speed_all = np.where(valid_mask, np.sqrt(np.sum(vel_km_s * vel_km_s, axis=2)), np.nan)
 
@@ -993,6 +995,9 @@ def _broad_phase_screen_window(
                         pairs_with_invalid[p_ids[~ep_k]] = True
                         pairs_ever_valid[p_ids[any_k]] = True
                         for m in np.where((~ep_k) & any_k)[0]:
+                            if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                                budget_exceeded = True
+                                break
                             existing_candidates.append(
                                 (int(p_ids[m]), global_interval_offset + k, 1, True)
                             )
@@ -1063,6 +1068,9 @@ def _broad_phase_screen_window(
                         if diag_acc is not None:
                             diag_acc["swept_rejected"] += int(np.sum(~keep))
                         for m in np.where(keep)[0]:
+                            if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                                budget_exceeded = True
+                                break
                             existing_candidates.append(
                                 (int(p_v[m]), global_interval_offset + k, 0, False)
                             )
@@ -1185,6 +1193,9 @@ def _broad_phase_screen_window(
                         pairs_with_invalid[p_ids[~ep_k]] = True
                         pairs_ever_valid[p_ids[any_k]] = True
                         for m in np.where((~ep_k) & any_k)[0]:
+                            if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                                budget_exceeded = True
+                                break
                             existing_candidates.append(
                                 (int(p_ids[m]), global_interval_offset + k, 1, True)
                             )
@@ -1253,6 +1264,9 @@ def _broad_phase_screen_window(
                         d_seg_sq = np.sum(closest_lin * closest_lin, axis=1)
                         keep = (~orb_c) | (d_seg_sq <= (threshold_km + err_c) ** 2)
                         for m in np.where(keep)[0]:
+                            if len(existing_candidates) >= COLLISION_MAX_CANDIDATE_INTERVALS:
+                                budget_exceeded = True
+                                break
                             existing_candidates.append(
                                 (int(p_v[m]), global_interval_offset + k, 0, False)
                             )
@@ -1592,17 +1606,36 @@ def _build_object_state(
     )
 
 
+def _count_missing_evals(
+    requests_by_obj: Dict[int, set],
+    state_cache: Dict[Tuple[int, datetime], Tuple[np.ndarray, np.ndarray, bool]],
+) -> int:
+    total = 0
+    for obj_idx, times_set in requests_by_obj.items():
+        for t in times_set:
+            if (obj_idx, t) not in state_cache:
+                total += 1
+    return total
+
+
 def _batch_eval_missing(
     requests_by_obj: Dict[int, set],
     evaluator: StateEvaluator,
     state_cache: Dict[Tuple[int, datetime], Tuple[np.ndarray, np.ndarray, bool]],
     eval_counter: List[int],
     records: Optional[Sequence[SatelliteRecord]] = None,
+    max_evals: Optional[int] = None,
 ) -> None:
     if len(state_cache) > MAX_STATE_CACHE_ENTRIES:
         evict_count = len(state_cache) - (MAX_STATE_CACHE_ENTRIES // 2)
         for k in list(state_cache.keys())[:evict_count]:
             state_cache.pop(k, None)
+
+    remaining_budget: Optional[int] = None
+    if max_evals is not None:
+        remaining_budget = max(0, max_evals - eval_counter[0])
+        if remaining_budget == 0:
+            return
 
     missing_by_obj: Dict[int, List[datetime]] = {}
     all_unique_times: set = set()
@@ -1611,9 +1644,16 @@ def _batch_eval_missing(
         missing = [t for t in times_set if (obj_idx, t) not in state_cache]
         if missing:
             missing.sort()
+            if remaining_budget is not None and total_missing + len(missing) > remaining_budget:
+                allowed = remaining_budget - total_missing
+                if allowed <= 0:
+                    break
+                missing = missing[:allowed]
             missing_by_obj[obj_idx] = missing
             all_unique_times.update(missing)
             total_missing += len(missing)
+            if remaining_budget is not None and total_missing >= remaining_budget:
+                break
 
     if not missing_by_obj:
         return
@@ -1775,20 +1815,39 @@ def _refine_candidate_intervals(
             )
 
     def _flush_flat_checks(flat_checks: List[Tuple[int, datetime, float, float]]) -> None:
+        nonlocal unresolved_count
         if not flat_checks:
             return
         req_flat: Dict[int, set] = {}
-        for pair_idx, t_start, mid_off, _ in flat_checks:
-            idx_a, idx_b = pairs[pair_idx]
-            t_dt = t_start + timedelta(seconds=float(mid_off))
-            req_flat.setdefault(idx_a, set()).add(t_dt)
-            req_flat.setdefault(idx_b, set()).add(t_dt)
-        _batch_eval_missing(req_flat, evaluator, state_cache, eval_counter, records=sgp4_recs)
+        accepted_flat: List[Tuple[int, datetime, float, float]] = []
+        pending_new = 0
         for pair_idx, t_start, mid_off, span in flat_checks:
             idx_a, idx_b = pairs[pair_idx]
             t_dt = t_start + timedelta(seconds=float(mid_off))
-            pa0, va0, oka = state_cache[(idx_a, t_dt)]
-            pb0, vb0, okb = state_cache[(idx_b, t_dt)]
+            add_a = 1 if ((idx_a, t_dt) not in state_cache and t_dt not in req_flat.get(idx_a, ())) else 0
+            add_b = 1 if ((idx_b, t_dt) not in state_cache and t_dt not in req_flat.get(idx_b, ())) else 0
+            if idx_a == idx_b:
+                add_b = 0
+            if eval_counter[0] + pending_new + add_a + add_b > max_evals:
+                unresolved_count += 1
+                unresolved_pair_indices.add(pair_idx)
+                continue
+            pending_new += add_a + add_b
+            req_flat.setdefault(idx_a, set()).add(t_dt)
+            req_flat.setdefault(idx_b, set()).add(t_dt)
+            accepted_flat.append((pair_idx, t_start, mid_off, span))
+        _batch_eval_missing(req_flat, evaluator, state_cache, eval_counter, records=sgp4_recs, max_evals=max_evals)
+        for pair_idx, t_start, mid_off, span in accepted_flat:
+            idx_a, idx_b = pairs[pair_idx]
+            t_dt = t_start + timedelta(seconds=float(mid_off))
+            sa = state_cache.get((idx_a, t_dt))
+            sb = state_cache.get((idx_b, t_dt))
+            if sa is None or sb is None:
+                unresolved_count += 1
+                unresolved_pair_indices.add(pair_idx)
+                continue
+            pa0, va0, oka = sa
+            pb0, vb0, okb = sb
             if oka and okb:
                 _emit_conjunction_event(pair_idx, t_dt, pa0, va0, pb0, vb0, "flat_minimum", span)
         flat_checks.clear()
@@ -1841,25 +1900,52 @@ def _refine_candidate_intervals(
 
             if ready_for_init:
                 req_init: Dict[int, set] = {}
+                accepted_init: List[int] = []
+                pending_init = 0
                 for idx_g in ready_for_init:
                     st = states[idx_g]
                     ia, ib = pairs[st["pair_idx"]]
                     tc = st["t_start"] + timedelta(seconds=float(st["c"]))
                     td = st["t_start"] + timedelta(seconds=float(st["d"]))
+                    new_cnt = 0
+                    for oid in (ia, ib) if ia != ib else (ia,):
+                        s_oid = req_init.get(oid, ())
+                        if (oid, tc) not in state_cache and tc not in s_oid:
+                            new_cnt += 1
+                        if td != tc and (oid, td) not in state_cache and td not in s_oid:
+                            new_cnt += 1
+                    if eval_counter[0] + pending_init + new_cnt > max_evals:
+                        refinement_failures += 1
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(st["pair_idx"])
+                        st["done"] = True
+                        continue
+                    pending_init += new_cnt
                     req_init.setdefault(ia, set()).update((tc, td))
                     req_init.setdefault(ib, set()).update((tc, td))
-                _batch_eval_missing(req_init, evaluator, state_cache, eval_counter, records=sgp4_recs)
+                    accepted_init.append(idx_g)
+                _batch_eval_missing(req_init, evaluator, state_cache, eval_counter, records=sgp4_recs, max_evals=max_evals)
 
                 active_gs: List[int] = []
-                for idx_g in ready_for_init:
+                for idx_g in accepted_init:
                     st = states[idx_g]
                     ia, ib = pairs[st["pair_idx"]]
                     tc = st["t_start"] + timedelta(seconds=float(st["c"]))
                     td = st["t_start"] + timedelta(seconds=float(st["d"]))
-                    pac, _, okac = state_cache[(ia, tc)]
-                    pbc, _, okbc = state_cache[(ib, tc)]
-                    pad, _, okad = state_cache[(ia, td)]
-                    pbd, _, okbd = state_cache[(ib, td)]
+                    sac = state_cache.get((ia, tc))
+                    sbc = state_cache.get((ib, tc))
+                    sad = state_cache.get((ia, td))
+                    sbd = state_cache.get((ib, td))
+                    if sac is None or sbc is None or sad is None or sbd is None:
+                        refinement_failures += 1
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(st["pair_idx"])
+                        st["done"] = True
+                        continue
+                    pac, _, okac = sac
+                    pbc, _, okbc = sbc
+                    pad, _, okad = sad
+                    pbd, _, okbd = sbd
                     if not (okac and okbc and okad and okbd):
                         refinement_failures += 1
                         unresolved_count += 1
@@ -1876,6 +1962,7 @@ def _refine_candidate_intervals(
                     next_active: List[int] = []
                     req_wave: Dict[int, set] = {}
                     probe_info: List[Tuple[int, bool, float]] = []
+                    pending_wave = 0
 
                     for idx_g in active_gs:
                         st = states[idx_g]
@@ -1885,44 +1972,64 @@ def _refine_candidate_intervals(
                             st["tol"] = st["b"] - st["a"]
                             st["done"] = True
                             continue
-                        if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic or eval_counter[0] + 2 > max_evals:
+                        if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
                             refinement_failures += 1
                             unresolved_count += 1
                             unresolved_pair_indices.add(st["pair_idx"])
                             st["done"] = True
                             continue
                         if st["fc"] < st["fd"]:
+                            new_b = st["d"]
+                            new_off = new_b - GOLDEN_RATIO * (new_b - st["a"])
+                            is_c_branch = True
+                        else:
+                            new_a = st["c"]
+                            new_off = new_a + GOLDEN_RATIO * (st["b"] - new_a)
+                            is_c_branch = False
+                        t_probe = st["t_start"] + timedelta(seconds=float(new_off))
+                        ia, ib = pairs[st["pair_idx"]]
+                        add_w = 0
+                        for oid in (ia, ib) if ia != ib else (ia,):
+                            if (oid, t_probe) not in state_cache and t_probe not in req_wave.get(oid, ()):
+                                add_w += 1
+                        if eval_counter[0] + pending_wave + add_w > max_evals:
+                            refinement_failures += 1
+                            unresolved_count += 1
+                            unresolved_pair_indices.add(st["pair_idx"])
+                            st["done"] = True
+                            continue
+                        pending_wave += add_w
+                        if is_c_branch:
                             st["b"] = st["d"]
                             st["d"] = st["c"]
                             st["fd"] = st["fc"]
-                            new_c = st["b"] - GOLDEN_RATIO * (st["b"] - st["a"])
-                            st["c"] = new_c
-                            t_probe = st["t_start"] + timedelta(seconds=float(new_c))
-                            ia, ib = pairs[st["pair_idx"]]
-                            req_wave.setdefault(ia, set()).add(t_probe)
-                            req_wave.setdefault(ib, set()).add(t_probe)
-                            probe_info.append((idx_g, True, new_c))
+                            st["c"] = new_off
                         else:
                             st["a"] = st["c"]
                             st["c"] = st["d"]
                             st["fc"] = st["fd"]
-                            new_d = st["a"] + GOLDEN_RATIO * (st["b"] - st["a"])
-                            st["d"] = new_d
-                            t_probe = st["t_start"] + timedelta(seconds=float(new_d))
-                            ia, ib = pairs[st["pair_idx"]]
-                            req_wave.setdefault(ia, set()).add(t_probe)
-                            req_wave.setdefault(ib, set()).add(t_probe)
-                            probe_info.append((idx_g, False, new_d))
+                            st["d"] = new_off
+                        req_wave.setdefault(ia, set()).add(t_probe)
+                        req_wave.setdefault(ib, set()).add(t_probe)
+                        probe_info.append((idx_g, is_c_branch, new_off))
 
                     if not probe_info:
                         break
-                    _batch_eval_missing(req_wave, evaluator, state_cache, eval_counter, records=sgp4_recs)
+                    _batch_eval_missing(req_wave, evaluator, state_cache, eval_counter, records=sgp4_recs, max_evals=max_evals)
                     for idx_g, is_c, off_val in probe_info:
                         st = states[idx_g]
                         ia, ib = pairs[st["pair_idx"]]
                         t_probe = st["t_start"] + timedelta(seconds=float(off_val))
-                        pa_p, _, oka = state_cache[(ia, t_probe)]
-                        pb_p, _, okb = state_cache[(ib, t_probe)]
+                        sap = state_cache.get((ia, t_probe))
+                        sbp = state_cache.get((ib, t_probe))
+                        if sap is None or sbp is None:
+                            refinement_failures += 1
+                            unresolved_count += 1
+                            unresolved_pair_indices.add(st["pair_idx"])
+                            st["done"] = True
+                            continue
+                        pa_p, _, oka = sap
+                        pb_p, _, okb = sbp
                         if not (oka and okb):
                             refinement_failures += 1
                             unresolved_count += 1
@@ -1951,22 +2058,40 @@ def _refine_candidate_intervals(
 
             final_eval_req: Dict[int, set] = {}
             final_items: List[Dict[str, Any]] = []
+            pending_fin = 0
             for st in states:
                 if st.get("cand_off") is not None:
                     ia, ib = pairs[st["pair_idx"]]
                     t_fin = st["t_start"] + timedelta(seconds=float(st["cand_off"]))
+                    add_f = 0
+                    for oid in (ia, ib) if ia != ib else (ia,):
+                        if (oid, t_fin) not in state_cache and t_fin not in final_eval_req.get(oid, ()):
+                            add_f += 1
+                    if eval_counter[0] + pending_fin + add_f > max_evals:
+                        refinement_failures += 1
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(st["pair_idx"])
+                        continue
+                    pending_fin += add_f
                     final_eval_req.setdefault(ia, set()).add(t_fin)
                     final_eval_req.setdefault(ib, set()).add(t_fin)
                     final_items.append(st)
 
             if final_items:
-                _batch_eval_missing(final_eval_req, evaluator, state_cache, eval_counter, records=sgp4_recs)
+                _batch_eval_missing(final_eval_req, evaluator, state_cache, eval_counter, records=sgp4_recs, max_evals=max_evals)
                 for st in final_items:
                     pair_idx = st["pair_idx"]
                     ia, ib = pairs[pair_idx]
                     tca_utc = st["t_start"] + timedelta(seconds=float(st["cand_off"]))
-                    pa0, va0, oka = state_cache[(ia, tca_utc)]
-                    pb0, vb0, okb = state_cache[(ib, tca_utc)]
+                    sa0 = state_cache.get((ia, tca_utc))
+                    sb0 = state_cache.get((ib, tca_utc))
+                    if sa0 is None or sb0 is None:
+                        refinement_failures += 1
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(pair_idx)
+                        continue
+                    pa0, va0, oka = sa0
+                    pb0, vb0, okb = sb0
                     if not (oka and okb):
                         refinement_failures += 1
                         unresolved_count += 1
@@ -2029,25 +2154,45 @@ def _refine_candidate_intervals(
                 break
 
             req_by_obj: Dict[int, set] = {}
-            batch_grid_times: List[Tuple[np.ndarray, List[datetime]]] = []
-            for pair_idx, t_start, a_off, b_off, _ in batch:
-                idx_a, idx_b = pairs[pair_idx]
+            batch_grid_times: List[Tuple[Tuple[int, datetime, float, float, int], np.ndarray, List[datetime]]] = []
+            pending_grid = 0
+            budget_stopped_in_batch = False
+            for idx_b, item in enumerate(batch):
+                pair_idx, t_start, a_off, b_off, _ = item
+                idx_a, idx_b_obj = pairs[pair_idx]
                 offsets = np.linspace(a_off, b_off, 9)
                 t_list = [t_start + timedelta(seconds=float(off)) for off in offsets]
-                batch_grid_times.append((offsets, t_list))
+                add_g = 0
+                for oid in (idx_a, idx_b_obj) if idx_a != idx_b_obj else (idx_a,):
+                    s_oid = req_by_obj.get(oid, ())
+                    for t_dt in t_list:
+                        if (oid, t_dt) not in state_cache and t_dt not in s_oid:
+                            add_g += 1
+                if eval_counter[0] + pending_grid + add_g > max_evals:
+                    for rem in batch[idx_b:]:
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(rem[0])
+                    for rem in subdiv_queue:
+                        unresolved_count += 1
+                        unresolved_pair_indices.add(rem[0])
+                    subdiv_queue.clear()
+                    budget_stopped_in_batch = True
+                    break
+                pending_grid += add_g
+                batch_grid_times.append((item, offsets, t_list))
                 sa = req_by_obj.setdefault(idx_a, set())
                 sa.update(t_list)
-                sb = req_by_obj.setdefault(idx_b, set())
+                sb = req_by_obj.setdefault(idx_b_obj, set())
                 sb.update(t_list)
 
-            _batch_eval_missing(req_by_obj, evaluator, state_cache, eval_counter, records=sgp4_recs)
+            _batch_eval_missing(req_by_obj, evaluator, state_cache, eval_counter, records=sgp4_recs, max_evals=max_evals)
 
             next_children: List[Tuple[int, datetime, float, float, int]] = []
-            for (pair_idx, t_start, a_off, b_off, depth), (offsets, t_list) in zip(batch, batch_grid_times):
+            for (pair_idx, t_start, a_off, b_off, depth), offsets, t_list in batch_grid_times:
                 span = b_off - a_off
                 if span <= 0:
                     continue
-                if eval_counter[0] > max_evals or (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
+                if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
                     unresolved_count += 1
                     unresolved_pair_indices.add(pair_idx)
                     continue
@@ -2059,14 +2204,24 @@ def _refine_candidate_intervals(
                 pb_s = np.empty((9, 3), dtype=np.float64)
                 vb_s = np.empty((9, 3), dtype=np.float64)
                 valid = np.zeros(9, dtype=bool)
+                cache_miss = False
                 for k, t_dt in enumerate(t_list):
-                    pa_k, va_k, oka = state_cache[(idx_a, t_dt)]
-                    pb_k, vb_k, okb = state_cache[(idx_b, t_dt)]
+                    sa = state_cache.get((idx_a, t_dt))
+                    sb = state_cache.get((idx_b, t_dt))
+                    if sa is None or sb is None:
+                        cache_miss = True
+                        break
+                    pa_k, va_k, oka = sa
+                    pb_k, vb_k, okb = sb
                     pa_s[k] = pa_k
                     va_s[k] = va_k
                     pb_s[k] = pb_k
                     vb_s[k] = vb_k
                     valid[k] = oka and okb
+                if cache_miss:
+                    unresolved_count += 1
+                    unresolved_pair_indices.add(pair_idx)
+                    continue
 
                 if not valid.any():
                     unresolved_count += 1
@@ -2751,6 +2906,7 @@ def _run_screening_core(
         "peak_batch": 0.0,
     }
 
+    pair_arr = np.asarray(pairs, dtype=np.int32)
     w_start = 0
     w_step = max(1, window_t - 1)
     total_intervals_est = max(1, num_times - 1)
@@ -2836,6 +2992,7 @@ def _run_screening_core(
             win_fully_evaluated,
             cancel_event=cancel_event,
             diag_acc=diag_acc,
+            pair_arr=pair_arr,
         )
         fully_evaluated_pairs &= win_fully_evaluated
         _emit_prog("broad_phase", min(total_intervals_est, w_end - 1), total_intervals_est)

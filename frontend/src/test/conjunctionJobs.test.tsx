@@ -509,4 +509,29 @@ describe('ConjunctionsView background job workflow', () => {
       expect(submittedBodies[0]!.horizon_hours).toBe(168);
     });
   });
+
+  it('displays incomplete-coverage warning when partial screening returns 0 events', async () => {
+    const partialEmpty: CollisionScreenResponse = {
+      ...makeScreenResult(),
+      summary: {
+        ...makeScreenResult().summary,
+        completeness: 'partial',
+        eligible_pairs: 750999,
+        fully_screened_pairs: 120000,
+        total_events_detected: 0,
+        returned_events: 0,
+        warnings: ['Candidate interval budget (750000) reached; screening is partial.'],
+      },
+      events: [],
+    };
+    const origUseMissionControl = (await import('@/state/missionControlContext')).useMissionControl;
+    vi.spyOn(await import('@/state/missionControlContext'), 'useMissionControl').mockReturnValue({
+      ...origUseMissionControl(),
+      latestScreening: partialEmpty,
+    });
+
+    render(<ConjunctionsView />);
+    expect(screen.getByText(/screening returned 0 verified events with partial coverage/i)).toBeInTheDocument();
+    expect(screen.queryByText(/no predicted close approaches below/i)).not.toBeInTheDocument();
+  });
 });

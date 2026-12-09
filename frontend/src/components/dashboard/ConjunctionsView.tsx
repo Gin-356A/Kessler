@@ -1240,7 +1240,21 @@ export function ConjunctionsView({
           </div>
         ) : events.length === 0 ? (
           <div className="glass-panel rounded-2xl flex flex-1 items-center justify-center px-6 py-20 text-center text-base text-[#3B4558]">
-            No predicted close approaches below <strong className="mx-1.5 text-[#0B1220]">{summary?.threshold_km} km</strong> within {summary?.horizon_hours} hours. Open Parameters to raise the threshold or horizon and run screening again.
+            {summary?.completeness !== 'complete' ? (
+              <div className="max-w-xl space-y-2">
+                <p className="font-semibold text-[#946200]">
+                  Screening returned 0 verified events with {summary?.completeness ?? 'partial'} coverage (
+                  {summary?.fully_screened_pairs ?? 0}/{summary?.eligible_pairs ?? 0} pairs fully screened).
+                </p>
+                <p className="text-sm text-[#3B4558]">
+                  Unexamined or unresolved pairs may still contain close approaches. {summary?.warnings?.[0] ?? ''}
+                </p>
+              </div>
+            ) : (
+              <>
+                No predicted close approaches below <strong className="mx-1.5 text-[#0B1220]">{summary?.threshold_km} km</strong> within {summary?.horizon_hours} hours. Open Parameters to raise the threshold or horizon and run screening again.
+              </>
+            )}
           </div>
         ) : (
           <div className="flex-1 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">

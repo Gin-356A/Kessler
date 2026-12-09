@@ -576,8 +576,10 @@ def test_168h_background_screening_capabilities_and_workload_guards():
     assert caps.bg_max_horizon_hours == 168.0
 
     # 3. 2,000-object 168h @ 120s workload (10,074,960,000 pair-intervals) is rejected at budget check
-    with pytest.raises(InvalidParametersError):
-        collision_service._compute_window_and_memory_budget(2000, 1999000, 5041)
+    #    under default limits (isolated from inherited environment overrides)
+    with patch.object(collision_service, "COLLISION_MAX_COARSE_PAIR_INTERVALS", 450_000_000):
+        with pytest.raises(InvalidParametersError):
+            collision_service._compute_window_and_memory_budget(2000, 1999000, 5041)
 
     # 4. Small synthetic 168h background job completes cleanly via real engine
     iss_recs, iss_warns = satellite_service._parse_csv(SAMPLE_CSV, SatelliteCategory.ISS, "iss")
@@ -727,3 +729,90 @@ def test_evidence_rehydration_across_multiple_jobs():
         )
     )
     assert risk_resp.summary.total_assessed == 100
+
+
+def test_strict_refinement_and_candidate_budget_zero_overshoot():
+    cat, _, origins, _, _ = _sample_catalog()
+    recs = cat[SatelliteCategory.ISS] + cat[SatelliteCategory.DEBRIS]
+    pairs = [(0, 1), (0, 2)]
+    t0 = BASE_TIME
+    coarse_times = [t0 + timedelta(seconds=120 * k) for k in range(4)]
+
+    def _linear_eval(obj_idx: int, times):
+        n = len(times)
+        pos = np.zeros((n, 3), dtype=np.float64)
+        vel = np.zeros((n, 3), dtype=np.float64)
+        mask = np.ones(n, dtype=bool)
+        for k, dt in enumerate(times):
+            s = (dt - t0).total_seconds()
+            if obj_idx == 0:
+                pos[k] = [7000.0, s * 1.0, 0.0]
+                vel[k] = [0.0, 1.0, 0.0]
+            else:
+                pos[k] = [7000.5, 100.0 - s * 1.0, 0.0]
+                vel[k] = [0.0, -1.0, 0.0]
+        return pos, vel, mask
+
+    candidates = [(0, 0, 0, False), (1, 1, 0, False), (0, 2, 0, False)]
+    for cap in (0, 1, 20, 50):
+        diag_extra = {}
+        with patch.object(collision_service, "COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING", cap):
+            _, _, unres, _, _, _ = collision_service._refine_candidate_intervals(
+                candidates,
+                pairs,
+                recs,
+                coarse_times,
+                _linear_eval,
+                15.0,
+                "ds_budget",
+                t0,
+                origins,
+                time.monotonic() + 10.0,
+                diag_extra=diag_extra,
+            )
+        assert diag_extra["refinement_evals_used"] <= cap
+        assert unres >= 1
+
+
+def test_time_ordered_refinement_and_strict_budget_zero_overshoot():
+    cat, _, origins, _, _ = _sample_catalog()
+    recs = cat[SatelliteCategory.ISS] + cat[SatelliteCategory.DEBRIS]
+    pairs = [(0, 1), (0, 2)]
+    t0 = BASE_TIME
+    coarse_times = [t0 + timedelta(seconds=120 * k) for k in range(4)]
+
+    def _eval(obj_idx: int, times):
+        n = len(times)
+        pos = np.zeros((n, 3), dtype=np.float64)
+        vel = np.zeros((n, 3), dtype=np.float64)
+        mask = np.ones(n, dtype=bool)
+        for k, dt in enumerate(times):
+            s = (dt - t0).total_seconds()
+            if obj_idx == 0:
+                pos[k] = [7000.0, s * 1.0, 0.0]
+                vel[k] = [0.0, 1.0, 0.0]
+            elif obj_idx == 1:
+                pos[k] = [7050.0, s * 1.0, 0.0]
+                vel[k] = [0.0, 1.0, 0.0]
+            else:
+                pos[k] = [7000.5, 600.0 - s * 1.0, 0.0]
+                vel[k] = [0.0, -1.0, 0.0]
+        return pos, vel, mask
+
+    candidates = [(0, 0, 0, False), (1, 2, 0, False)]
+    diag_full = {}
+    evs_full, _, _, _, _, _ = collision_service._refine_candidate_intervals(
+        candidates, pairs, recs, coarse_times, _eval, 15.0, "ds_full", t0, origins, time.monotonic() + 10.0,
+        diag_extra=diag_full,
+    )
+    assert len(evs_full) >= 1
+    assert evs_full[0].minimum_separation_km == pytest.approx(0.5, abs=1e-4)
+
+    for cap in (0, 1, 20, 50, diag_full["refinement_evals_used"] - 1):
+        diag_tight = {}
+        with patch.object(collision_service, "COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING", cap):
+            collision_service._refine_candidate_intervals(
+                candidates, pairs, recs, coarse_times, _eval, 15.0, "ds_tight", t0, origins, time.monotonic() + 10.0,
+                diag_extra=diag_tight,
+            )
+        assert diag_tight["refinement_evals_used"] <= cap

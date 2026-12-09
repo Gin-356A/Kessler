@@ -715,6 +715,22 @@ class ScreeningJobManager:
                             status_code=504,
                         ),
                     )
+                    logger.warning(
+                        "Background screening job timed out: job_id=%s dataset_id=%s mode=%s horizon_h=%s step_s=%s "
+                        "duration_s=%.3f worker_exited=True propagation_ms=%s broad_phase_ms=%s refinement_ms=%s "
+                        "candidates=%s refine_evals=%s",
+                        job.job_id,
+                        job.dataset_id,
+                        job.request.mode.value,
+                        job.request.horizon_hours,
+                        job.request.coarse_step_seconds,
+                        round(time.monotonic() - (job.started_mono or time.monotonic()), 3),
+                        diag_out.get("propagation_ms"),
+                        diag_out.get("swept_interval_ms"),
+                        diag_out.get("refinement_ms"),
+                        diag_out.get("refinement_candidates"),
+                        diag_out.get("refinement_evals_used"),
+                    )
                     return
                 if job.cancel_event.is_set() or collision_service._shutdown_flag.is_set():
                     self._finalize_terminal_locked(
@@ -727,6 +743,13 @@ class ScreeningJobManager:
                             message="Screening job was cancelled.",
                             status_code=499,
                         ),
+                    )
+                    logger.info(
+                        "Background screening job cancelled: job_id=%s dataset_id=%s mode=%s duration_s=%.3f worker_exited=True",
+                        job.job_id,
+                        job.dataset_id,
+                        job.request.mode.value,
+                        round(time.monotonic() - (job.started_mono or time.monotonic()), 3),
                     )
                     return
 
