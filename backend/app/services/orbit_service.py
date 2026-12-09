@@ -289,6 +289,8 @@ def generate_trajectory_timestamps(
     start_time: Optional[datetime] = None,
     duration_hours: float = ORBIT_DEFAULT_DURATION_HOURS,
     step_seconds: int = ORBIT_DEFAULT_STEP_SECONDS,
+    max_duration_hours: Optional[float] = None,
+    max_samples: Optional[int] = None,
 ) -> List[datetime]:
     """
     Generate chronological UTC timestamps from ``start_time`` to
@@ -296,10 +298,12 @@ def generate_trajectory_timestamps(
     duplicates.
     """
     start_utc = normalize_utc_timestamp(start_time)
+    effective_max_hours = float(ORBIT_MAX_DURATION_HOURS if max_duration_hours is None else max_duration_hours)
+    effective_max_samples = int(ORBIT_MAX_SAMPLES_PER_OBJECT if max_samples is None else max_samples)
 
-    if not math.isfinite(duration_hours) or duration_hours <= 0 or duration_hours > ORBIT_MAX_DURATION_HOURS:
+    if not math.isfinite(duration_hours) or duration_hours <= 0 or duration_hours > effective_max_hours:
         raise InvalidParametersError(
-            f"duration_hours must be finite, > 0, and <= {ORBIT_MAX_DURATION_HOURS}."
+            f"duration_hours must be finite, > 0, and <= {effective_max_hours}."
         )
     if step_seconds < ORBIT_MIN_STEP_SECONDS or step_seconds > ORBIT_MAX_STEP_SECONDS:
         raise InvalidParametersError(
@@ -322,10 +326,10 @@ def generate_trajectory_timestamps(
     has_trailing_endpoint = (num_regular_steps - 1) * step_seconds < total_seconds
     expected_count = num_regular_steps + (1 if has_trailing_endpoint else 0)
 
-    if expected_count > ORBIT_MAX_SAMPLES_PER_OBJECT:
+    if expected_count > effective_max_samples:
         raise InvalidParametersError(
             f"Requested {expected_count} samples exceeds maximum allowed "
-            f"({ORBIT_MAX_SAMPLES_PER_OBJECT} per object)."
+            f"({effective_max_samples} per object)."
         )
 
     try:

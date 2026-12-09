@@ -170,6 +170,114 @@ export function fetchCollisionScreen(
   });
 }
 
+const COLLISION_SESSION_STORAGE_KEY = 'kessler.collision_client_session_v1';
+let fallbackCollisionSessionId: string | null = null;
+
+export function getCollisionClientSessionId(): string {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const existing = window.sessionStorage.getItem(COLLISION_SESSION_STORAGE_KEY);
+      if (existing && existing.trim().length > 0) {
+        return existing;
+      }
+      const created =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      window.sessionStorage.setItem(COLLISION_SESSION_STORAGE_KEY, created);
+      return created;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  if (!fallbackCollisionSessionId) {
+    fallbackCollisionSessionId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return fallbackCollisionSessionId;
+}
+
+export function fetchCollisionCapabilities(signal?: AbortSignal) {
+  return apiFetchJson<import('../types/api').CollisionCapabilitiesResponse>(
+    '/api/collisions/capabilities',
+    {
+      signal,
+      timeoutMs: 5000,
+    },
+  );
+}
+
+export function submitCollisionJob(
+  params: {
+    mode?: ScreeningMode;
+    startTime?: string;
+    horizonHours?: number;
+    coarseStepSeconds?: number;
+    thresholdKm?: number;
+    targetNoradId?: number;
+    category?: string;
+    limit?: number;
+    idempotencyKey?: string;
+  },
+  signal?: AbortSignal,
+) {
+  const sessionId = getCollisionClientSessionId();
+  return apiFetchJson<import('../types/api').CollisionJobStatusResponse>('/api/collisions/jobs', {
+    method: 'POST',
+    headers: { 'X-Kessler-Session-Id': sessionId },
+    body: {
+      mode: params.mode,
+      start_time: params.startTime,
+      horizon_hours: params.horizonHours,
+      coarse_step_seconds: params.coarseStepSeconds,
+      threshold_km: params.thresholdKm,
+      target_norad_id: params.targetNoradId,
+      category: params.category,
+      limit: params.limit,
+      idempotency_key: params.idempotencyKey,
+      session_id: sessionId,
+    },
+    signal,
+    timeoutMs: 15000,
+  });
+}
+
+export function fetchCollisionJobStatus(jobId: string, signal?: AbortSignal) {
+  const sessionId = getCollisionClientSessionId();
+  return apiFetchJson<import('../types/api').CollisionJobStatusResponse>(
+    `/api/collisions/jobs/${encodeURIComponent(jobId)}`,
+    {
+      headers: { 'X-Kessler-Session-Id': sessionId },
+      signal,
+      timeoutMs: 10000,
+    },
+  );
+}
+
+export function cancelCollisionJob(jobId: string, signal?: AbortSignal) {
+  const sessionId = getCollisionClientSessionId();
+  return apiFetchJson<import('../types/api').CollisionJobStatusResponse>(
+    `/api/collisions/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {
+      method: 'POST',
+      headers: { 'X-Kessler-Session-Id': sessionId },
+      signal,
+      timeoutMs: 10000,
+    },
+  );
+}
+
+export function fetchCollisionJobResult(jobId: string, signal?: AbortSignal) {
+  const sessionId = getCollisionClientSessionId();
+  return apiFetchJson<CollisionScreenResponse>(
+    `/api/collisions/jobs/${encodeURIComponent(jobId)}/result`,
+    {
+      headers: { 'X-Kessler-Session-Id': sessionId },
+      signal,
+      timeoutMs: 60000,
+    },
+  );
+}
+
 export function assessConjunctionRisk(
   params: { conjunctionEventIds: string[]; referenceTimeUtc?: string | null },
   signal?: AbortSignal,

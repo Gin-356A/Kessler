@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Circle,
@@ -10,6 +10,7 @@ import {
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
+  Square,
 } from 'lucide-react';
 import {
   Bar,
@@ -25,7 +26,14 @@ import {
   YAxis,
   ZAxis,
 } from 'recharts';
-import { assessConjunctionRisk, fetchCollisionScreen } from '@/api/endpoints';
+import {
+  assessConjunctionRisk,
+  cancelCollisionJob,
+  fetchCollisionCapabilities,
+  fetchCollisionJobResult,
+  fetchCollisionJobStatus,
+  submitCollisionJob,
+} from '@/api/endpoints';
 import { useOptionalTrajectory } from '@/api/useOptionalTrajectory';
 import { KesslerApiError } from '@/api/client';
 import { CesiumGlobe } from '@/components/globe/CesiumGlobe';
@@ -44,6 +52,8 @@ import { formatCategoryLabel, formatUtcTimestamp } from '@/lib/coordinates';
 import { cn } from '@/lib/utils';
 import { useMissionControl } from '@/state/missionControlContext';
 import type {
+  CollisionJobStatusResponse,
+  CollisionScreenResponse,
   ConjunctionEvent,
   ConjunctionRiskAssessment,
   RiskLevel,
@@ -53,6 +63,94 @@ import type {
 
 type RiskFilter = 'ALL' | 'HIGH_CRIT' | 'MODERATE' | 'LOW';
 type SortKey = 'risk' | 'tca' | 'miss' | 'speed';
+type WorkflowPhase =
+  | 'IDLE'
+  | 'SUBMITTING'
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'CANCELLING'
+  | 'SCREENING_COMPLETED'
+  | 'RETRIEVING_RESULTS'
+  | 'ASSESSING_RISK'
+  | 'READY'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'TIMED_OUT'
+  | 'EXPIRED';
+
+const INITIAL_VISIBLE_ROWS = 150;
+const ACTIVE_JOB_STORAGE_KEY = 'kessler.active_collision_job_v1';
+
+interface StoredActiveJob {
+  jobId: string;
+  mode: ScreeningMode;
+  coarseStepSeconds: number;
+}
+
+function readStoredActiveJob(): StoredActiveJob | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(ACTIVE_JOB_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredActiveJob>;
+    if (typeof parsed.jobId === 'string' && parsed.jobId.length > 0) {
+      return {
+        jobId: parsed.jobId,
+        mode: parsed.mode ?? 'satellites_vs_debris',
+        coarseStepSeconds: typeof parsed.coarseStepSeconds === 'number' ? parsed.coarseStepSeconds : 60,
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function writeStoredActiveJob(job: StoredActiveJob | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (job === null) {
+      window.sessionStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(ACTIVE_JOB_STORAGE_KEY, JSON.stringify(job));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function formatStageLabel(stage: string): string {
+  switch (stage) {
+    case 'queued':
+      return 'Queued for execution';
+    case 'preparing_dataset':
+      return 'Preparing catalog snapshot';
+    case 'selecting_pairs':
+      return 'Selecting eligible pairs';
+    case 'propagating':
+      return 'Propagating orbital states';
+    case 'broad_phase':
+      return 'Broad-phase spatial screening';
+    case 'refining':
+      return 'Refining closest approaches';
+    case 'deduplicating':
+      return 'Deduplicating conjunction events';
+    case 'preparing_results':
+      return 'Preparing results';
+    case 'cancelling':
+      return 'Cancelling job';
+    case 'completed':
+      return 'Screening completed';
+    case 'cancelled':
+      return 'Cancelled';
+    case 'timed_out':
+      return 'Timed out';
+    case 'failed':
+      return 'Failed';
+    default:
+      return stage.replace(/_/g, ' ');
+  }
+}
 
 function isManeuverableEvent(ev: ConjunctionEvent): boolean {
   return ev.object_a.category !== 'debris' || ev.object_b.category !== 'debris';
@@ -129,12 +227,35 @@ export function ConjunctionsView({
     selectedNoradId ? String(selectedNoradId) : '25544',
   );
   const [horizonHoursInput, setHorizonHoursInput] = useState<string>('24');
+  const [maxHorizonHours, setMaxHorizonHours] = useState<number>(72);
   const [thresholdKmInput, setThresholdKmInput] = useState<string>('25');
   const [coarseStepSeconds, setCoarseStepSeconds] = useState<number>(60);
   const [showParameters, setShowParameters] = useState(false);
-  const [isRunning, setIsRunning] = useState(false);
-  const [isAssessingRisk, setIsAssessingRisk] = useState(false);
+  const [workflowPhase, setWorkflowPhase] = useState<WorkflowPhase>('IDLE');
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [activeJob, setActiveJob] = useState<CollisionJobStatusResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [failedResultJobId, setFailedResultJobId] = useState<string | null>(null);
+  const [riskWarningMsg, setRiskWarningMsg] = useState<string | null>(null);
+  const [failedRiskIds, setFailedRiskIds] = useState<string[]>([]);
+  const [riskProgress, setRiskProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [visibleRowLimit, setVisibleRowLimit] = useState<number>(INITIAL_VISIBLE_ROWS);
+  const activeRunIdRef = useRef<number>(0);
+  const handledTerminalRunRef = useRef<number | null>(null);
+  const pollTimeoutRef = useRef<number | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const resultAbortRef = useRef<AbortController | null>(null);
+  const riskAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const isScreeningActive =
+    workflowPhase === 'SUBMITTING' ||
+    workflowPhase === 'QUEUED' ||
+    workflowPhase === 'RUNNING' ||
+    workflowPhase === 'CANCELLING';
+  const isRetrievingResults =
+    workflowPhase === 'SCREENING_COMPLETED' || workflowPhase === 'RETRIEVING_RESULTS';
+  const isAssessingRisk = workflowPhase === 'ASSESSING_RISK';
+  const isRunning = isScreeningActive || isRetrievingResults;
   const [inspectedEventId, setInspectedEventId] = useState<string | null>(conjunctionContext.eventId);
   const [riskFilter, setRiskFilter] = useState<RiskFilter>('ALL');
   const [maneuverableOnly, setManeuverableOnly] = useState(false);
@@ -146,8 +267,8 @@ export function ConjunctionsView({
   const horizonHours = useMemo(() => {
     const n = Number(horizonHoursInput);
     if (!Number.isFinite(n) || horizonHoursInput.trim() === '') return 24;
-    return Math.min(72, Math.max(1, Math.round(n)));
-  }, [horizonHoursInput]);
+    return Math.min(maxHorizonHours, Math.max(1, Math.round(n)));
+  }, [horizonHoursInput, maxHorizonHours]);
 
   const thresholdKm = useMemo(() => {
     const n = Number(thresholdKmInput);
@@ -194,10 +315,332 @@ export function ConjunctionsView({
     enabled: Boolean(inspectedEvent),
   });
 
+  const clearPolling = useCallback(() => {
+    if (pollTimeoutRef.current !== null) {
+      window.clearTimeout(pollTimeoutRef.current);
+      pollTimeoutRef.current = null;
+    }
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+  }, []);
+
+  const clearDownstreamRequests = useCallback(() => {
+    if (resultAbortRef.current) {
+      resultAbortRef.current.abort();
+      resultAbortRef.current = null;
+    }
+    if (riskAbortRef.current) {
+      riskAbortRef.current.abort();
+      riskAbortRef.current = null;
+    }
+  }, []);
+
+  const runRiskAssessmentForIds = useCallback(
+    async (idsToAssess: string[], referenceTimeUtc: string, runId: number) => {
+      if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+      if (idsToAssess.length === 0) {
+        setWorkflowPhase('READY');
+        setRiskProgress(null);
+        setFailedRiskIds([]);
+        setRiskWarningMsg(null);
+        writeStoredActiveJob(null);
+        return;
+      }
+
+      riskAbortRef.current?.abort();
+      const riskController = new AbortController();
+      riskAbortRef.current = riskController;
+
+      setWorkflowPhase('ASSESSING_RISK');
+      setRiskWarningMsg(null);
+      setFailedRiskIds([]);
+      setRiskProgress({ completed: 0, total: idsToAssess.length });
+
+      const failedIds: string[] = [];
+      let completedCount = 0;
+
+      try {
+        for (let i = 0; i < idsToAssess.length; i += 100) {
+          if (!isMountedRef.current || runId !== activeRunIdRef.current || riskController.signal.aborted) {
+            return;
+          }
+          const batchIds = idsToAssess.slice(i, i + 100);
+          try {
+            const riskRes = await assessConjunctionRisk(
+              {
+                conjunctionEventIds: batchIds,
+                referenceTimeUtc,
+              },
+              riskController.signal,
+            );
+            if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+            mergeRiskAssessments(riskRes.assessments);
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              const remaining = idsToAssess.slice(i);
+              failedIds.push(...remaining);
+              if (isMountedRef.current && runId === activeRunIdRef.current) {
+                setFailedRiskIds(failedIds);
+                setRiskWarningMsg(
+                  `Risk assessment stopped (${completedCount}/${idsToAssess.length} evaluated). Screening results remain valid.`,
+                );
+              }
+              return;
+            }
+            failedIds.push(...batchIds);
+          }
+          completedCount += batchIds.length;
+          if (isMountedRef.current && runId === activeRunIdRef.current) {
+            setRiskProgress({ completed: completedCount, total: idsToAssess.length });
+          }
+        }
+
+        if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+        setFailedRiskIds(failedIds);
+        if (failedIds.length > 0) {
+          setRiskWarningMsg(
+            `Risk assessment could not score ${failedIds.length} of ${idsToAssess.length} events. Valid screening results are preserved.`,
+          );
+        }
+        setWorkflowPhase('READY');
+        writeStoredActiveJob(null);
+      } finally {
+        if (riskAbortRef.current === riskController) {
+          riskAbortRef.current = null;
+        }
+        if (isMountedRef.current && runId === activeRunIdRef.current) {
+          setRiskProgress(null);
+        }
+      }
+    },
+    [mergeRiskAssessments],
+  );
+
+  const applyCompletedScreening = useCallback(
+    async (res: CollisionScreenResponse, runId: number) => {
+      if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+      setLatestScreening(res);
+      setDatasetIdentity(res.summary.dataset_id);
+      setManeuverableOnly(false);
+      setVisibleRowLimit(INITIAL_VISIBLE_ROWS);
+      setFailedResultJobId(null);
+      const firstMan = res.events.find(isManeuverableEvent);
+      setInspectedEventId(firstMan?.event_id ?? res.events[0]?.event_id ?? null);
+
+      const allIds = [
+        ...res.events.filter(isManeuverableEvent),
+        ...res.events.filter((e) => !isManeuverableEvent(e)),
+      ].map((e) => e.event_id);
+      await runRiskAssessmentForIds(allIds, res.summary.evaluation_reference_time_utc, runId);
+    },
+    [runRiskAssessmentForIds, setDatasetIdentity, setLatestScreening],
+  );
+
+  const retrieveAndApplyResult = useCallback(
+    async (jobId: string, runId: number) => {
+      if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+      resultAbortRef.current?.abort();
+      const resultController = new AbortController();
+      resultAbortRef.current = resultController;
+
+      setWorkflowPhase('RETRIEVING_RESULTS');
+      setIsCancelling(false);
+      setFailedResultJobId(null);
+
+      try {
+        const resultRes = await fetchCollisionJobResult(jobId, resultController.signal);
+        if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+        setActiveJob(null);
+        await applyCompletedScreening(resultRes, runId);
+      } catch (err) {
+        if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setActiveJob(null);
+        if (err instanceof KesslerApiError && err.status === 410) {
+          writeStoredActiveJob(null);
+          setWorkflowPhase('EXPIRED');
+          setErrorMsg('Screening job results expired before retrieval. Please run screening again.');
+          return;
+        }
+        if (err instanceof KesslerApiError && err.status === 404) {
+          writeStoredActiveJob(null);
+          setWorkflowPhase('FAILED');
+          setErrorMsg('Screening job was not found on the server. Please run screening again.');
+          return;
+        }
+        if (err instanceof KesslerApiError && err.status === 403) {
+          writeStoredActiveJob(null);
+          setWorkflowPhase('FAILED');
+          setErrorMsg('Session mismatch prevented retrieving this screening result.');
+          return;
+        }
+        setFailedResultJobId(jobId);
+        setWorkflowPhase('FAILED');
+        setErrorMsg(
+          err instanceof KesslerApiError
+            ? `Screening completed, but result retrieval failed: ${err.detail}`
+            : 'Screening completed, but result retrieval failed. Check backend connectivity and retry.',
+        );
+      } finally {
+        if (resultAbortRef.current === resultController) {
+          resultAbortRef.current = null;
+        }
+      }
+    },
+    [applyCompletedScreening],
+  );
+
+  const startPollingJob = useCallback(
+    (jobId: string, runId: number, effectiveMode: ScreeningMode, effectiveStep: number) => {
+      clearPolling();
+      let pollCount = 0;
+
+      const scheduleNext = () => {
+        if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+        const delayMs = pollCount < 10 ? 1000 : 2000;
+        pollTimeoutRef.current = window.setTimeout(() => {
+          void pollOnce();
+        }, delayMs);
+      };
+
+      const pollOnce = async () => {
+        if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+        pollCount += 1;
+        const controller = new AbortController();
+        pollAbortRef.current = controller;
+
+        try {
+          const statusRes = await fetchCollisionJobStatus(jobId, controller.signal);
+          if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+          setActiveJob(statusRes);
+          const normalizedStatus = String(statusRes.status ?? '').toLowerCase();
+
+          if (normalizedStatus === 'completed') {
+            if (handledTerminalRunRef.current === runId) return;
+            handledTerminalRunRef.current = runId;
+            clearPolling();
+            setWorkflowPhase('SCREENING_COMPLETED');
+            await retrieveAndApplyResult(jobId, runId);
+            return;
+          }
+
+          if (normalizedStatus === 'cancelled') {
+            if (handledTerminalRunRef.current === runId) return;
+            handledTerminalRunRef.current = runId;
+            clearPolling();
+            writeStoredActiveJob(null);
+            setIsCancelling(false);
+            setActiveJob(null);
+            setWorkflowPhase('CANCELLED');
+            setErrorMsg('Screening job was cancelled.');
+            return;
+          }
+
+          if (normalizedStatus === 'timed_out' || normalizedStatus === 'failed' || normalizedStatus === 'expired') {
+            if (handledTerminalRunRef.current === runId) return;
+            handledTerminalRunRef.current = runId;
+            clearPolling();
+            writeStoredActiveJob(null);
+            setIsCancelling(false);
+            setActiveJob(null);
+            setWorkflowPhase(
+              normalizedStatus === 'timed_out'
+                ? 'TIMED_OUT'
+                : normalizedStatus === 'expired'
+                  ? 'EXPIRED'
+                  : 'FAILED',
+            );
+            if (statusRes.error?.status_code === 422 && effectiveMode === 'all_pairs') {
+              setWorkloadRecoverable(effectiveStep < 120 ? 'step_120' : 'satellites_vs_debris');
+            }
+            setErrorMsg(
+              statusRes.error?.message ?? `Screening job ended with status: ${normalizedStatus}.`,
+            );
+            return;
+          }
+
+          if (normalizedStatus === 'cancelling') {
+            setWorkflowPhase('CANCELLING');
+          } else if (normalizedStatus === 'queued') {
+            setWorkflowPhase('QUEUED');
+          } else {
+            setWorkflowPhase('RUNNING');
+          }
+
+          scheduleNext();
+        } catch (err) {
+          if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (err instanceof KesslerApiError && (err.status === 404 || err.status === 410)) {
+            clearPolling();
+            writeStoredActiveJob(null);
+            setIsCancelling(false);
+            setActiveJob(null);
+            setWorkflowPhase(err.status === 410 ? 'EXPIRED' : 'FAILED');
+            setErrorMsg('Screening job expired or is no longer available. Please run screening again.');
+            return;
+          }
+          if (err instanceof KesslerApiError && err.status === 403) {
+            clearPolling();
+            writeStoredActiveJob(null);
+            setIsCancelling(false);
+            setActiveJob(null);
+            setWorkflowPhase('FAILED');
+            setErrorMsg('Session mismatch prevented checking this screening job.');
+            return;
+          }
+          scheduleNext();
+        }
+      };
+
+      void pollOnce();
+    },
+    [clearPolling, retrieveAndApplyResult],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const capController = new AbortController();
+    void fetchCollisionCapabilities(capController.signal)
+      .then((caps) => {
+        if (active && Number.isFinite(caps.bg_max_horizon_hours) && caps.bg_max_horizon_hours >= 24) {
+          setMaxHorizonHours(Math.min(168, Math.round(caps.bg_max_horizon_hours)));
+        }
+      })
+      .catch(() => {
+        // Keep conservative 72h default if capabilities endpoint is unavailable
+      });
+    return () => {
+      active = false;
+      capController.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const saved = readStoredActiveJob();
+    if (saved) {
+      const runId = ++activeRunIdRef.current;
+      handledTerminalRunRef.current = null;
+      setWorkflowPhase('RUNNING');
+      startPollingJob(saved.jobId, runId, saved.mode, saved.coarseStepSeconds);
+    }
+    return () => {
+      isMountedRef.current = false;
+      clearPolling();
+      clearDownstreamRequests();
+    };
+  }, [clearDownstreamRequests, clearPolling, startPollingJob]);
+
   const handleRunScreening = async (override?: { mode?: ScreeningMode; coarseStepSeconds?: number }) => {
     const effectiveMode = override?.mode ?? mode;
     const effectiveStep = override?.coarseStepSeconds ?? coarseStepSeconds;
     setErrorMsg(null);
+    setRiskWarningMsg(null);
+    setFailedRiskIds([]);
+    setFailedResultJobId(null);
     setWorkloadRecoverable(null);
     const parsedTarget = Number.parseInt(targetNoradInput, 10);
     if (effectiveMode === 'single_vs_all' && (!Number.isFinite(parsedTarget) || parsedTarget <= 0)) {
@@ -206,7 +649,13 @@ export function ConjunctionsView({
       return;
     }
 
-    setIsRunning(true);
+    clearPolling();
+    clearDownstreamRequests();
+    const runId = ++activeRunIdRef.current;
+    handledTerminalRunRef.current = null;
+    setWorkflowPhase('SUBMITTING');
+    setIsCancelling(false);
+    setActiveJob(null);
     try {
       const startIso =
         clockMode === 'realtime'
@@ -216,7 +665,12 @@ export function ConjunctionsView({
           : backendReferenceTimeMs
             ? new Date(backendReferenceTimeMs).toISOString()
             : undefined;
-      const res = await fetchCollisionScreen({
+      const idempotencyKey =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `kessler_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      const job = await submitCollisionJob({
         mode: effectiveMode,
         startTime: startIso,
         horizonHours,
@@ -224,37 +678,36 @@ export function ConjunctionsView({
         coarseStepSeconds: effectiveStep,
         targetNoradId: effectiveMode === 'single_vs_all' ? parsedTarget : undefined,
         limit: effectiveMode === 'all_pairs' ? 1000 : 250,
+        idempotencyKey,
       });
-      setLatestScreening(res);
-      setDatasetIdentity(res.summary.dataset_id);
-      setManeuverableOnly(false);
-      const firstMan = res.events.find(isManeuverableEvent);
-      setInspectedEventId(firstMan?.event_id ?? res.events[0]?.event_id ?? null);
+      if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
 
-      if (res.events.length > 0) {
-        setIsAssessingRisk(true);
-        try {
-          const allIds = [
-            ...res.events.filter(isManeuverableEvent),
-            ...res.events.filter((e) => !isManeuverableEvent(e)),
-          ].map((e) => e.event_id);
-          for (let i = 0; i < allIds.length; i += 100) {
-            const batchIds = allIds.slice(i, i + 100);
-            try {
-              const riskRes = await assessConjunctionRisk({
-                conjunctionEventIds: batchIds,
-                referenceTimeUtc: res.summary.evaluation_reference_time_utc,
-              });
-              mergeRiskAssessments(riskRes.assessments);
-            } catch {
-              // Skip any chunk whose events fell out of server evidence capacity
-            }
-          }
-        } finally {
-          setIsAssessingRisk(false);
-        }
+      const normalizedStatus = String(job.status ?? '').toLowerCase();
+      if (normalizedStatus === 'completed') {
+        handledTerminalRunRef.current = runId;
+        writeStoredActiveJob({
+          jobId: job.job_id,
+          mode: effectiveMode,
+          coarseStepSeconds: effectiveStep,
+        });
+        setActiveJob(job);
+        await retrieveAndApplyResult(job.job_id, runId);
+        return;
       }
+
+      setActiveJob(job);
+      setWorkflowPhase(normalizedStatus === 'queued' ? 'QUEUED' : 'RUNNING');
+      writeStoredActiveJob({
+        jobId: job.job_id,
+        mode: effectiveMode,
+        coarseStepSeconds: effectiveStep,
+      });
+      startPollingJob(job.job_id, runId, effectiveMode, effectiveStep);
     } catch (err) {
+      if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+      writeStoredActiveJob(null);
+      setWorkflowPhase('FAILED');
+      setActiveJob(null);
       if (err instanceof KesslerApiError) {
         if (err.status === 422 && effectiveMode === 'all_pairs') {
           setWorkloadRecoverable(effectiveStep < 120 ? 'step_120' : 'satellites_vs_debris');
@@ -267,13 +720,63 @@ export function ConjunctionsView({
       } else {
         setErrorMsg(err instanceof Error ? err.message : 'Conjunction screening failed. Check backend connectivity.');
       }
-    } finally {
-      setIsRunning(false);
     }
   };
 
+  const handleCancelScreening = async () => {
+    if (!activeJob || isCancelling || !isScreeningActive) return;
+    const runId = activeRunIdRef.current;
+    setIsCancelling(true);
+    try {
+      const updated = await cancelCollisionJob(activeJob.job_id);
+      if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+      setActiveJob(updated);
+      const normalizedStatus = String(updated.status ?? '').toLowerCase();
+      if (normalizedStatus === 'cancelled') {
+        handledTerminalRunRef.current = runId;
+        clearPolling();
+        writeStoredActiveJob(null);
+        setIsCancelling(false);
+        setActiveJob(null);
+        setWorkflowPhase('CANCELLED');
+        setErrorMsg('Screening job was cancelled.');
+      } else if (normalizedStatus === 'cancelling') {
+        setWorkflowPhase('CANCELLING');
+      }
+    } catch (err) {
+      if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+      setIsCancelling(false);
+      setErrorMsg(
+        err instanceof KesslerApiError
+          ? err.detail
+          : 'Failed to cancel screening job.',
+      );
+    }
+  };
+
+  const handleStopRiskAssessment = () => {
+    riskAbortRef.current?.abort();
+  };
+
+  const handleRetryRiskAssessment = () => {
+    if (!latestScreening || failedRiskIds.length === 0 || isAssessingRisk) return;
+    const runId = ++activeRunIdRef.current;
+    void runRiskAssessmentForIds(
+      failedRiskIds,
+      latestScreening.summary.evaluation_reference_time_utc,
+      runId,
+    );
+  };
+
+  const handleRetryResultRetrieval = () => {
+    if (!failedResultJobId || isRunning) return;
+    const runId = ++activeRunIdRef.current;
+    setErrorMsg(null);
+    void retrieveAndApplyResult(failedResultJobId, runId);
+  };
+
   const handleAssessSingle = async (eventId: string) => {
-    setIsAssessingRisk(true);
+    setWorkflowPhase('ASSESSING_RISK');
     setErrorMsg(null);
     try {
       const riskRes = await assessConjunctionRisk({
@@ -284,7 +787,7 @@ export function ConjunctionsView({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Risk assessment failed. Try again in a few seconds.');
     } finally {
-      setIsAssessingRisk(false);
+      setWorkflowPhase('READY');
     }
   };
 
@@ -415,10 +918,101 @@ export function ConjunctionsView({
               </Button>
               <Button variant="primary" size="md" onClick={() => void handleRunScreening()} disabled={isRunning}>
                 <Play className="h-4 w-4" aria-hidden="true" />
-                <span>{isRunning ? 'Screening...' : 'Run screening'}</span>
+                <span>
+                  {isRetrievingResults
+                    ? 'Retrieving results...'
+                    : isScreeningActive
+                      ? 'Screening...'
+                      : 'Run screening'}
+                </span>
               </Button>
+              {isScreeningActive && activeJob ? (
+                <Button
+                  size="md"
+                  variant="default"
+                  onClick={() => void handleCancelScreening()}
+                  disabled={isCancelling || workflowPhase === 'CANCELLING'}
+                >
+                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {isCancelling || workflowPhase === 'CANCELLING' ? 'Cancelling...' : 'Cancel'}
+                  </span>
+                </Button>
+              ) : null}
             </div>
           </div>
+
+          {isRetrievingResults ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-xl border border-[#0B1220]/12 bg-[#FFFFFF]/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm"
+            >
+              <div className="flex items-center gap-2">
+                <Badge tone="mint">SCREENING COMPLETED</Badge>
+                <span className="font-medium text-[#0B1220]">Retrieving screening results...</span>
+              </div>
+              <span className="font-mono text-xs text-[#3B4558]">100%</span>
+            </div>
+          ) : isScreeningActive && activeJob ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-xl border border-[#0B1220]/12 bg-[#FFFFFF]/80 px-4 py-3 space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={workflowPhase === 'CANCELLING' ? 'amber' : 'neutral'}>
+                    {String(activeJob.status ?? workflowPhase).toUpperCase()}
+                  </Badge>
+                  <span className="font-medium text-[#0B1220]">
+                    {formatStageLabel(activeJob.progress.stage)}
+                  </span>
+                  {activeJob.status === 'queued' && activeJob.queue_position !== null ? (
+                    <span className="text-[#3B4558]">(Queue position {activeJob.queue_position})</span>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-3 font-mono text-xs text-[#3B4558] tabular-nums">
+                  {activeJob.progress.percent !== null ? (
+                    <span>{activeJob.progress.percent.toFixed(0)}%</span>
+                  ) : null}
+                  {activeJob.elapsed_execution_seconds !== null ? (
+                    <span>{activeJob.elapsed_execution_seconds.toFixed(1)}s</span>
+                  ) : activeJob.queue_wait_seconds > 0 ? (
+                    <span>Wait {activeJob.queue_wait_seconds.toFixed(1)}s</span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0B1220]/10">
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-all duration-300',
+                    workflowPhase === 'CANCELLING' ? 'bg-amber-500' : 'bg-[#0B1220]',
+                    activeJob.progress.percent === null ? 'w-1/3 animate-pulse' : '',
+                  )}
+                  style={
+                    activeJob.progress.percent !== null
+                      ? { width: `${Math.min(100, Math.max(0, activeJob.progress.percent))}%` }
+                      : undefined
+                  }
+                />
+              </div>
+            </div>
+          ) : isAssessingRisk ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="rounded-xl border border-[#0B1220]/12 bg-[#FFFFFF]/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-sm text-[#3B4558]"
+            >
+              <span>
+                Assessing heuristic risk scores
+                {riskProgress ? ` (${riskProgress.completed}/${riskProgress.total} events)` : '...'}
+              </span>
+              <Button size="sm" variant="default" onClick={handleStopRiskAssessment}>
+                Stop risk assessment
+              </Button>
+            </div>
+          ) : null}
 
           {showNotice ? (
             <div className="border-l-2 border-l-[#0B1220] bg-[#FFFFFF]/85 px-4 py-3.5 text-base text-[#3B4558] leading-relaxed rounded-r-xl">
@@ -474,18 +1068,37 @@ export function ConjunctionsView({
 
               <div>
                 <label htmlFor="screen-horizon" className="block text-sm font-medium text-[#3B4558] mb-1.5">
-                  Horizon (hours)
+                  Horizon (hours{maxHorizonHours > 72 ? ', up to 7 d' : ''})
                 </label>
                 <Input
                   id="screen-horizon"
                   type="number"
                   min={1}
-                  max={72}
+                  max={maxHorizonHours}
                   step={1}
                   value={horizonHoursInput}
                   onChange={(e) => setHorizonHoursInput(e.target.value)}
                   onBlur={() => setHorizonHoursInput(String(horizonHours))}
                 />
+                {maxHorizonHours >= 168 ? (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {[24, 72, 168].map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        onClick={() => setHorizonHoursInput(String(h))}
+                        className={cn(
+                          'rounded-md border px-2 py-0.5 text-xs font-medium transition-colors',
+                          horizonHours === h
+                            ? 'border-[#0B1220] bg-[#0B1220] text-white'
+                            : 'border-[#0B1220]/20 bg-white text-[#3B4558] hover:border-[#0B1220]',
+                        )}
+                      >
+                        {h === 168 ? '168 h (7 d)' : `${h} h`}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
 
               <div>
@@ -522,6 +1135,12 @@ export function ConjunctionsView({
             </section>
           ) : null}
 
+          {horizonHours > 72 ? (
+            <div className="border-l-2 border-l-amber-500 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-900 rounded-r-lg">
+              Extended 7-day horizon ({horizonHours} h): SGP4 prediction uncertainty grows over multi-day spans, particularly for aged orbital elements.
+            </div>
+          ) : null}
+
           {summary ? (
             <div className="flex flex-wrap items-center gap-2.5 text-sm">
               <Badge tone={summary.completeness === 'complete' ? 'mint' : 'amber'}>
@@ -532,8 +1151,32 @@ export function ConjunctionsView({
                   {maneuverableEvents.length} maneuverable
                 </Badge>
               ) : null}
-              {summary.is_truncated ? <Badge tone="amber">Output truncated</Badge> : null}
+              {summary.is_truncated ? (
+                <Badge tone="amber">
+                  Showing {summary.returned_events} of {summary.total_events_detected} detected (truncated)
+                </Badge>
+              ) : null}
               <Badge tone="neutral">Dataset {summary.dataset_id.slice(0, 8)}</Badge>
+              {summary.completeness !== 'complete' && summary.warnings.length > 0 ? (
+                <span className="text-xs text-[#946200]">{summary.warnings[0]}</span>
+              ) : null}
+            </div>
+          ) : null}
+
+          {riskWarningMsg ? (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-l-amber-600 bg-amber-50 p-3.5 text-sm text-amber-900 rounded-r-xl"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{riskWarningMsg}</span>
+              </div>
+              {failedRiskIds.length > 0 ? (
+                <Button size="sm" variant="default" disabled={isAssessingRisk} onClick={handleRetryRiskAssessment}>
+                  Retry risk assessment
+                </Button>
+              ) : null}
             </div>
           ) : null}
 
@@ -546,6 +1189,11 @@ export function ConjunctionsView({
                 <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{errorMsg}</span>
               </div>
+              {failedResultJobId ? (
+                <Button size="sm" variant="default" disabled={isRunning} onClick={handleRetryResultRetrieval}>
+                  Retry result retrieval
+                </Button>
+              ) : null}
               {workloadRecoverable ? (
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {workloadRecoverable === 'step_120' ? (
@@ -1061,7 +1709,7 @@ export function ConjunctionsView({
                             </div>
                           </td>
                         </tr>
-                      ) : filteredAndSortedEvents.map((ev) => {
+                      ) : filteredAndSortedEvents.slice(0, visibleRowLimit).map((ev) => {
                         const risk = latestRiskByEventId[ev.event_id];
                         const isSelected = inspectedEvent?.event_id === ev.event_id;
                         return (
@@ -1158,6 +1806,20 @@ export function ConjunctionsView({
                       })}
                     </tbody>
                   </table>
+                  {filteredAndSortedEvents.length > visibleRowLimit ? (
+                    <div className="flex items-center justify-between gap-3 border-t border-[#0B1220]/12 bg-[#F3F5F9]/70 px-4 py-3 text-sm text-[#3B4558]">
+                      <span>
+                        Showing {visibleRowLimit} of {filteredAndSortedEvents.length} events
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="default"
+                        onClick={() => setVisibleRowLimit((n) => n + INITIAL_VISIBLE_ROWS)}
+                      >
+                        Load {Math.min(INITIAL_VISIBLE_ROWS, filteredAndSortedEvents.length - visibleRowLimit)} more
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               </section>
             </div>

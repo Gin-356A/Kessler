@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -108,3 +108,74 @@ class LatestCollisionSummaryResponse(BaseModel):
     is_based_on_older_dataset: bool = False
     message: str
     summary: Optional[ScreeningSummary] = None
+
+
+class CollisionJobStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    CANCELLING = "cancelling"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
+    EXPIRED = "expired"
+
+
+class CollisionJobProgress(BaseModel):
+    stage: str
+    completed_units: Optional[int] = None
+    total_units: Optional[int] = None
+    percent: Optional[float] = Field(None, ge=0.0, le=100.0)
+    indeterminate: bool = True
+    updated_at_utc: datetime
+
+
+class CollisionJobError(BaseModel):
+    code: str
+    message: str
+    status_code: int
+
+
+class CollisionJobSubmitRequest(BaseModel):
+    mode: ScreeningMode = ScreeningMode.SATELLITES_VS_DEBRIS
+    start_time: Optional[datetime] = None
+    horizon_hours: float = Field(24.0, gt=0, le=168.0)
+    coarse_step_seconds: int = Field(60, ge=1)
+    threshold_km: float = Field(15.0, gt=0)
+    target_norad_id: Optional[int] = Field(None, ge=1)
+    category: Optional[str] = None
+    limit: int = Field(100, ge=1)
+    idempotency_key: Optional[str] = Field(None, max_length=128)
+    session_id: Optional[str] = Field(None, max_length=128)
+
+
+class CollisionCapabilitiesResponse(BaseModel):
+    sync_max_horizon_hours: float
+    bg_max_horizon_hours: float
+    max_objects: int
+    max_pairs: int
+    max_coarse_pair_intervals: int
+    max_candidate_intervals: int
+    max_refinement_evals: int
+    max_limit: int
+    supported_steps_seconds: List[int]
+
+
+class CollisionJobStatusResponse(BaseModel):
+    job_id: str
+    status: CollisionJobStatus
+    deduplicated: bool = False
+    queue_position: Optional[int] = None
+    progress: CollisionJobProgress
+    elapsed_execution_seconds: Optional[float] = None
+    queue_wait_seconds: float = 0.0
+    created_at_utc: datetime
+    started_at_utc: Optional[datetime] = None
+    updated_at_utc: datetime
+    completed_at_utc: Optional[datetime] = None
+    expires_at_utc: Optional[datetime] = None
+    dataset_id: Optional[str] = None
+    resolved_reference_time_utc: Optional[datetime] = None
+    summary: Optional[ScreeningSummary] = None
+    diagnostics: Optional[Dict[str, Any]] = None
+    error: Optional[CollisionJobError] = None

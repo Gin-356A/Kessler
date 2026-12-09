@@ -283,7 +283,33 @@ describe('Kessler product-wide redesign verification', () => {
 
   it('executes conjunction screening, populates encounter inspector, and respects Pc disclosure', async () => {
     const fetchMock = vi.fn().mockImplementation((url: string) => {
-      if (url.startsWith('/api/collisions/screen')) {
+      if (url === '/api/collisions/jobs') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              job_id: 'job-redesign-1',
+              status: 'completed',
+              deduplicated: false,
+              queue_position: null,
+              progress: { stage: 'completed', completed_units: 1, total_units: 1, percent: 100, indeterminate: false, updated_at_utc: '2026-12-03T12:00:00Z' },
+              elapsed_execution_seconds: 0.1,
+              queue_wait_seconds: 0,
+              created_at_utc: '2026-12-03T12:00:00Z',
+              started_at_utc: '2026-12-03T12:00:00Z',
+              updated_at_utc: '2026-12-03T12:00:00Z',
+              completed_at_utc: '2026-12-03T12:00:00Z',
+              expires_at_utc: null,
+              dataset_id: 'ds-12345678',
+              resolved_reference_time_utc: '2026-12-03T12:00:00Z',
+              summary: SAMPLE_SCREENING.summary,
+              diagnostics: null,
+              error: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      if (url === '/api/collisions/jobs/job-redesign-1/result' || url.startsWith('/api/collisions/screen')) {
         return Promise.resolve(
           new Response(JSON.stringify(SAMPLE_SCREENING), {
             status: 200,
@@ -1303,7 +1329,33 @@ describe('Kessler product-wide redesign verification', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-        if (url.startsWith('/api/collisions/screen')) {
+        if (url === '/api/collisions/jobs') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: 'job-large-1',
+                status: 'completed',
+                deduplicated: false,
+                queue_position: null,
+                progress: { stage: 'completed', completed_units: 1, total_units: 1, percent: 100, indeterminate: false, updated_at_utc: '2026-12-03T12:00:00Z' },
+                elapsed_execution_seconds: 0.1,
+                queue_wait_seconds: 0,
+                created_at_utc: '2026-12-03T12:00:00Z',
+                started_at_utc: '2026-12-03T12:00:00Z',
+                updated_at_utc: '2026-12-03T12:00:00Z',
+                completed_at_utc: '2026-12-03T12:00:00Z',
+                expires_at_utc: null,
+                dataset_id: 'ds-12345678',
+                resolved_reference_time_utc: '2026-12-03T12:00:00Z',
+                summary: largeScreening.summary,
+                diagnostics: null,
+                error: null,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        if (url === '/api/collisions/jobs/job-large-1/result' || url.startsWith('/api/collisions/screen')) {
           return Promise.resolve(
             new Response(JSON.stringify(largeScreening), {
               status: 200,
@@ -1581,9 +1633,47 @@ describe('Kessler product-wide redesign verification', () => {
     let forceWorkload422 = false;
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation((url: string) => {
-        if (url.startsWith('/api/collisions/screen')) {
-          screenCalls.push(url);
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/collisions/jobs') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { mode?: string; limit?: number; coarse_step_seconds?: number };
+          screenCalls.push(`mode=${body.mode ?? ''}&limit=${body.limit ?? ''}&coarse_step_seconds=${body.coarse_step_seconds ?? ''}`);
+          if (forceWorkload422 && body.coarse_step_seconds === 60) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({ detail: 'Coarse pair-interval workload exceeds limit (450000000).' }),
+                { status: 422, headers: { 'Content-Type': 'application/json' } },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: 'job-workload-1',
+                status: 'completed',
+                deduplicated: false,
+                queue_position: null,
+                progress: { stage: 'completed', completed_units: 1, total_units: 1, percent: 100, indeterminate: false, updated_at_utc: '2026-12-03T12:00:00Z' },
+                elapsed_execution_seconds: 0.1,
+                queue_wait_seconds: 0,
+                created_at_utc: '2026-12-03T12:00:00Z',
+                started_at_utc: '2026-12-03T12:00:00Z',
+                updated_at_utc: '2026-12-03T12:00:00Z',
+                completed_at_utc: '2026-12-03T12:00:00Z',
+                expires_at_utc: null,
+                dataset_id: 'ds-12345678',
+                resolved_reference_time_utc: '2026-12-03T12:00:00Z',
+                summary: SAMPLE_SCREENING.summary,
+                diagnostics: null,
+                error: null,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        if (url === '/api/collisions/jobs/job-workload-1/result' || url.startsWith('/api/collisions/screen')) {
+          if (url.startsWith('/api/collisions/screen')) {
+            screenCalls.push(url);
+          }
           if (forceWorkload422 && url.includes('coarse_step_seconds=60')) {
             return Promise.resolve(
               new Response(

@@ -63,6 +63,7 @@ export async function apiFetchJson<T>(
   options: {
     method?: 'GET' | 'POST' | 'DELETE';
     body?: unknown;
+    headers?: Record<string, string>;
     signal?: AbortSignal;
     timeoutMs?: number;
     validate?: (data: unknown) => data is T;
@@ -83,7 +84,7 @@ export async function apiFetchJson<T>(
   }
 
   const url = `${frontendEnv.apiBaseUrl}${path}`;
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = { Accept: 'application/json', ...(options.headers ?? {}) };
   let serializedBody: string | undefined;
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';

@@ -1,26 +1,41 @@
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 
 from app.config import (
+    COLLISION_BG_MAX_HORIZON_HOURS,
     COLLISION_DEFAULT_HORIZON_HOURS,
     COLLISION_DEFAULT_LIMIT,
     COLLISION_DEFAULT_STEP_SECONDS,
     COLLISION_DEFAULT_THRESHOLD_KM,
+    COLLISION_MAX_CANDIDATE_INTERVALS,
+    COLLISION_MAX_COARSE_PAIR_INTERVALS,
     COLLISION_MAX_HORIZON_HOURS,
     COLLISION_MAX_LIMIT,
+    COLLISION_MAX_OBJECTS,
+    COLLISION_MAX_PAIRS,
+    COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING,
     COLLISION_MAX_STEP_SECONDS,
     COLLISION_MAX_THRESHOLD_KM,
     COLLISION_MIN_STEP_SECONDS,
     COLLISION_MIN_THRESHOLD_KM,
 )
 from app.models.collision import (
+    CollisionCapabilitiesResponse,
+    CollisionJobStatusResponse,
+    CollisionJobSubmitRequest,
     CollisionScreenResponse,
     LatestCollisionSummaryResponse,
     ScreeningMode,
 )
-from app.services import collision_service
+from app.services import collision_job_service, collision_service
+from app.services.collision_job_service import (
+    JobAccessDeniedError,
+    JobExpiredError,
+    JobNotReadyError,
+    JobTerminalError,
+)
 from app.services.collision_service import ScreeningOverloadError
 from app.services.orbit_service import (
     InvalidParametersError,
@@ -190,3 +205,111 @@ def screen_single_satellite(
         )
     except Exception as exc:
         _handle_collision_error(exc)
+
+
+def _handle_job_error(exc: Exception) -> None:
+    if isinstance(exc, KeyError):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, JobExpiredError):
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    if isinstance(exc, JobAccessDeniedError):
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if isinstance(exc, JobNotReadyError):
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if isinstance(exc, JobTerminalError):
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    _handle_collision_error(exc)
+
+
+@router.get(
+    "/capabilities",
+    response_model=CollisionCapabilitiesResponse,
+    summary="Get active collision screening horizon and workload capabilities",
+)
+def get_collision_capabilities():
+    return CollisionCapabilitiesResponse(
+        sync_max_horizon_hours=float(COLLISION_MAX_HORIZON_HOURS),
+        bg_max_horizon_hours=float(COLLISION_BG_MAX_HORIZON_HOURS),
+        max_objects=COLLISION_MAX_OBJECTS,
+        max_pairs=COLLISION_MAX_PAIRS,
+        max_coarse_pair_intervals=COLLISION_MAX_COARSE_PAIR_INTERVALS,
+        max_candidate_intervals=COLLISION_MAX_CANDIDATE_INTERVALS,
+        max_refinement_evals=COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING,
+        max_limit=COLLISION_MAX_LIMIT,
+        supported_steps_seconds=[30, 60, 120],
+    )
+
+
+@router.post(
+    "/jobs",
+    response_model=CollisionJobStatusResponse,
+    summary="Submit a background collision screening job",
+    responses={
+        200: {"description": "Reused an existing eligible completed screening result"},
+        202: {"description": "Screening job accepted into queue or running"},
+        422: {"description": "Invalid screening parameters or workload limit exceeded"},
+        429: {"description": "Queue or execution capacity exhausted"},
+        503: {"description": "Required orbital dataset is unavailable"},
+    },
+)
+def submit_collision_job(
+    payload: CollisionJobSubmitRequest,
+    response: Response,
+    x_kessler_session_id: Optional[str] = Header(None, alias="X-Kessler-Session-Id"),
+):
+    try:
+        effective_req = (
+            payload.model_copy(update={"session_id": x_kessler_session_id})
+            if payload.session_id is None and x_kessler_session_id is not None
+            else payload
+        )
+        status_resp, http_code = collision_job_service.get_job_manager().submit_job(effective_req)
+        response.status_code = http_code
+        return status_resp
+    except Exception as exc:
+        _handle_job_error(exc)
+
+
+@router.get(
+    "/jobs/{job_id}",
+    response_model=CollisionJobStatusResponse,
+    summary="Get background collision screening job status and progress",
+)
+def get_collision_job_status(
+    job_id: str,
+    x_kessler_session_id: Optional[str] = Header(None, alias="X-Kessler-Session-Id"),
+):
+    try:
+        return collision_job_service.get_job_manager().get_status(job_id, session_id=x_kessler_session_id)
+    except Exception as exc:
+        _handle_job_error(exc)
+
+
+@router.post(
+    "/jobs/{job_id}/cancel",
+    response_model=CollisionJobStatusResponse,
+    summary="Request cooperative cancellation of a background collision screening job",
+)
+def cancel_collision_job(
+    job_id: str,
+    x_kessler_session_id: Optional[str] = Header(None, alias="X-Kessler-Session-Id"),
+):
+    try:
+        return collision_job_service.get_job_manager().cancel_job(job_id, session_id=x_kessler_session_id)
+    except Exception as exc:
+        _handle_job_error(exc)
+
+
+@router.get(
+    "/jobs/{job_id}/result",
+    response_model=CollisionScreenResponse,
+    summary="Retrieve completed background collision screening result",
+)
+def get_collision_job_result(
+    job_id: str,
+    x_kessler_session_id: Optional[str] = Header(None, alias="X-Kessler-Session-Id"),
+):
+    try:
+        return collision_job_service.get_job_manager().get_result(job_id, session_id=x_kessler_session_id)
+    except Exception as exc:
+        _handle_job_error(exc)

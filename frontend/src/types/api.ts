@@ -322,6 +322,76 @@ export interface LatestCollisionSummaryResponse {
   summary: ScreeningSummary | null;
 }
 
+export type CollisionJobStatus =
+  | 'queued'
+  | 'running'
+  | 'cancelling'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out'
+  | 'expired';
+
+export interface CollisionJobProgress {
+  stage: string;
+  completed_units: number | null;
+  total_units: number | null;
+  percent: number | null;
+  indeterminate: boolean;
+  updated_at_utc: string;
+}
+
+export interface CollisionJobError {
+  code: string;
+  message: string;
+  status_code: number;
+}
+
+export interface CollisionJobSubmitRequest {
+  mode?: ScreeningMode;
+  start_time?: string;
+  horizon_hours?: number;
+  coarse_step_seconds?: number;
+  threshold_km?: number;
+  target_norad_id?: number;
+  category?: string;
+  limit?: number;
+  idempotency_key?: string;
+  session_id?: string;
+}
+
+export interface CollisionCapabilitiesResponse {
+  sync_max_horizon_hours: number;
+  bg_max_horizon_hours: number;
+  max_objects: number;
+  max_pairs: number;
+  max_coarse_pair_intervals: number;
+  max_candidate_intervals: number;
+  max_refinement_evals: number;
+  max_limit: number;
+  supported_steps_seconds: number[];
+}
+
+export interface CollisionJobStatusResponse {
+  job_id: string;
+  status: CollisionJobStatus;
+  deduplicated: boolean;
+  queue_position: number | null;
+  progress: CollisionJobProgress;
+  elapsed_execution_seconds: number | null;
+  queue_wait_seconds: number;
+  created_at_utc: string;
+  started_at_utc: string | null;
+  updated_at_utc: string;
+  completed_at_utc: string | null;
+  expires_at_utc: string | null;
+  dataset_id: string | null;
+  resolved_reference_time_utc: string | null;
+  summary: ScreeningSummary | null;
+  diagnostics: Record<string, unknown> | null;
+  error: CollisionJobError | null;
+}
+
 export interface RiskComponentContributions {
   separation_score: number;
   urgency_score: number;

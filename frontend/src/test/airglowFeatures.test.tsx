@@ -287,7 +287,12 @@ describe('Airglow redesign interactive features', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string) => {
-        if (url.startsWith('/api/collisions/screen')) {
+        if (url === '/api/collisions/jobs') {
+          return Promise.resolve(
+            new Response(JSON.stringify({ job_id: 'job-airglow-1', status: 'completed', progress: { stage: 'completed', completed_units: 1, total_units: 1, percent: 100, indeterminate: false, updated_at_utc: '2026-12-03T12:00:00Z' }, queue_wait_seconds: 0, elapsed_execution_seconds: 0.1 }), { status: 200 }),
+          );
+        }
+        if (url === '/api/collisions/jobs/job-airglow-1/result' || url.startsWith('/api/collisions/screen')) {
           return Promise.resolve(new Response(JSON.stringify(SCREENING_PAYLOAD), { status: 200 }));
         }
         if (url.startsWith('/api/orbits/')) {

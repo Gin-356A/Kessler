@@ -80,6 +80,9 @@ async def lifespan(app: FastAPI):
     session_context_service.shutdown_session_store()
     kb_retrieval_service.shutdown_retrieval_service()
     optimization_service.release_all_reconstructions()
+    from app.services import collision_job_service
+
+    collision_job_service.shutdown_collision_jobs()
     collision_service.shutdown_collision_executor()
     satellite_service.shutdown_background_tasks()
     logger.info("Kessler shutting down.")

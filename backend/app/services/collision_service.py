@@ -20,6 +20,7 @@ from app.config import (
     COLLISION_DEFAULT_LIMIT,
     COLLISION_DEFAULT_STEP_SECONDS,
     COLLISION_DEFAULT_THRESHOLD_KM,
+    COLLISION_BG_MAX_HORIZON_HOURS,
     COLLISION_MAX_CANDIDATE_INTERVALS,
     COLLISION_MAX_COARSE_PAIR_INTERVALS,
     COLLISION_MAX_CONCURRENT_SCREENINGS,
@@ -45,6 +46,7 @@ from app.config import (
     COLLISION_SCREENING_TIMEOUT_SECONDS,
     COLLISION_TIME_BUCKET_SECONDS,
     ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES,
+    ORBIT_MAX_SAMPLES_PER_OBJECT,
 )
 from app.models.collision import (
     CollisionScreenResponse,
@@ -97,6 +99,45 @@ _executor: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(
 _capacity_semaphore = threading.BoundedSemaphore(
     COLLISION_MAX_CONCURRENT_SCREENINGS + COLLISION_MAX_QUEUED_SCREENINGS
 )
+_execution_semaphore = threading.BoundedSemaphore(COLLISION_MAX_CONCURRENT_SCREENINGS)
+_slot_release_listeners: List[Callable[[], None]] = []
+_slot_listener_lock = threading.Lock()
+
+
+def register_execution_slot_listener(cb: Callable[[], None]) -> None:
+    with _slot_listener_lock:
+        if cb not in _slot_release_listeners:
+            _slot_release_listeners.append(cb)
+
+
+def acquire_execution_slot(blocking: bool = True, timeout: Optional[float] = None) -> bool:
+    if not blocking:
+        return _execution_semaphore.acquire(blocking=False)
+    return _execution_semaphore.acquire(timeout=timeout)
+
+
+def release_execution_slot() -> None:
+    _execution_semaphore.release()
+    with _slot_listener_lock:
+        listeners = list(_slot_release_listeners)
+    for cb in listeners:
+        try:
+            cb()
+        except Exception:
+            pass
+
+
+class _CompositeCancelEvent:
+    """Thread-safe composite cancel event triggered by either per-run cancellation or shutdown."""
+
+    def __init__(self, primary: Optional[threading.Event], secondary: Optional[threading.Event]) -> None:
+        self._primary = primary
+        self._secondary = secondary
+
+    def is_set(self) -> bool:
+        return (self._primary is not None and self._primary.is_set()) or (
+            self._secondary is not None and self._secondary.is_set()
+        )
 _cache_lock = threading.RLock()
 _cache_generation: int = 0
 _result_cache: "OrderedDict[str, Tuple[float, ScreeningSummary, List[ConjunctionEvent], bool]]" = OrderedDict()
@@ -346,10 +387,12 @@ def _validate_screening_params(
     limit: int,
     target_norad_id: Optional[int],
     category_filter: Optional[str],
+    max_horizon_hours: Optional[float] = None,
 ) -> Optional[str]:
-    if not math.isfinite(horizon_hours) or horizon_hours <= 0 or horizon_hours > COLLISION_MAX_HORIZON_HOURS:
+    eff_max_horizon = COLLISION_MAX_HORIZON_HOURS if max_horizon_hours is None else max_horizon_hours
+    if not math.isfinite(horizon_hours) or horizon_hours <= 0 or horizon_hours > eff_max_horizon:
         raise InvalidParametersError(
-            f"horizon_hours must be finite, > 0, and <= {COLLISION_MAX_HORIZON_HOURS}."
+            f"horizon_hours must be finite, > 0, and <= {eff_max_horizon}."
         )
     if step_seconds < COLLISION_MIN_STEP_SECONDS or step_seconds > COLLISION_MAX_STEP_SECONDS:
         raise InvalidParametersError(
@@ -398,6 +441,7 @@ def _select_objects_and_pairs(
     origins_by_cat: Dict[SatelliteCategory, DataSourceStatus],
     target_norad_id: Optional[int],
     category_filter: Optional[str],
+    include_pairs: bool = True,
 ) -> Tuple[
     List[SatelliteRecord],
     List[Tuple[int, int]],
@@ -498,19 +542,20 @@ def _select_objects_and_pairs(
                 deduped[r.norad_cat_id] = r
         selected = sorted(deduped.values(), key=lambda r: (r.norad_cat_id, r.category.value))
         idx_by_id = {r.norad_cat_id: i for i, r in enumerate(selected)}
-        sat_ids = sorted({r.norad_cat_id for r in sat_recs})
-        deb_ids = sorted({r.norad_cat_id for r in debris_recs})
-        seen_pairs = set()
         pairs = []
-        for sid in sat_ids:
-            for did in deb_ids:
-                if sid == did:
-                    continue
-                a_id, b_id = (sid, did) if sid < did else (did, sid)
-                key = (a_id, b_id)
-                if key not in seen_pairs:
-                    seen_pairs.add(key)
-                    pairs.append((idx_by_id[a_id], idx_by_id[b_id]))
+        if include_pairs:
+            sat_ids = sorted({r.norad_cat_id for r in sat_recs})
+            deb_ids = sorted({r.norad_cat_id for r in debris_recs})
+            seen_pairs = set()
+            for sid in sat_ids:
+                for did in deb_ids:
+                    if sid == did:
+                        continue
+                    a_id, b_id = (sid, did) if sid < did else (did, sid)
+                    key = (a_id, b_id)
+                    if key not in seen_pairs:
+                        seen_pairs.add(key)
+                        pairs.append((idx_by_id[a_id], idx_by_id[b_id]))
     elif mode == ScreeningMode.SATELLITES_VS_SATELLITES:
         sat_cats = (
             [SatelliteCategory(category_filter)]
@@ -529,7 +574,7 @@ def _select_objects_and_pairs(
             if r.norad_cat_id not in deduped:
                 deduped[r.norad_cat_id] = r
         selected = sorted(deduped.values(), key=lambda r: (r.norad_cat_id, r.category.value))
-        pairs = [(i, j) for i in range(len(selected)) for j in range(i + 1, len(selected))]
+        pairs = [(i, j) for i in range(len(selected)) for j in range(i + 1, len(selected))] if include_pairs else []
     else:
         pool = []
         for c in required_cats:
@@ -543,15 +588,16 @@ def _select_objects_and_pairs(
             if r.norad_cat_id not in deduped:
                 deduped[r.norad_cat_id] = r
         selected = sorted(deduped.values(), key=lambda r: (r.norad_cat_id, r.category.value))
-        pairs = [(i, j) for i in range(len(selected)) for j in range(i + 1, len(selected))]
+        pairs = [(i, j) for i in range(len(selected)) for j in range(i + 1, len(selected))] if include_pairs else []
 
-    if len(selected) < 2 or not pairs:
+    if len(selected) < 2 or (include_pairs and not pairs):
         if missing_required_cat:
             raise ProviderUnavailableError(
                 "Insufficient orbital records available to form eligible pairs."
             )
 
-    pairs.sort(key=lambda p: (selected[p[0]].norad_cat_id, selected[p[1]].norad_cat_id))
+    if include_pairs and pairs:
+        pairs.sort(key=lambda p: (selected[p[0]].norad_cat_id, selected[p[1]].norad_cat_id))
     filtered_out = max(0, available_count - len(selected))
 
     used_origins = [
@@ -1463,6 +1509,7 @@ def _golden_section_refine(
     cancel_event: Optional[threading.Event] = None,
     use_sgp4_batch: bool = False,
     diag_extra: Optional[Dict[str, Any]] = None,
+    progress_callback: Optional[Callable[[str, Optional[int], Optional[int]], None]] = None,
 ) -> Tuple[Optional[float], Optional[float], str, Optional[float]]:
     if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() > deadline_monotonic:
         return None, None, "timeout", None
@@ -1627,6 +1674,7 @@ def _refine_candidate_intervals(
     cancel_event: Optional[threading.Event] = None,
     use_sgp4_batch: bool = False,
     diag_extra: Optional[Dict[str, Any]] = None,
+    progress_callback: Optional[Callable[[str, Optional[int], Optional[int]], None]] = None,
 ) -> Tuple[
     List[ConjunctionEvent],
     int,
@@ -1962,6 +2010,13 @@ def _refine_candidate_intervals(
 
             batch = subdiv_queue[:subdiv_batch_size]
             subdiv_queue = subdiv_queue[subdiv_batch_size:]
+            if progress_callback is not None:
+                try:
+                    total_cands = max(1, len(tier_candidates))
+                    done_cands = max(0, total_cands - len(subdiv_queue) - len(batch))
+                    progress_callback("refining", done_cands, total_cands)
+                except Exception:
+                    pass
 
             if eval_counter[0] + 2 > max_evals:
                 for item in batch:
@@ -2245,21 +2300,27 @@ def _register_trusted_screening_evidence(
     metadata_digest: str,
     completeness: ScreeningCompleteness,
     eval_ref_time: datetime,
+    returned_events: Optional[Sequence[ConjunctionEvent]] = None,
 ) -> None:
     if not events:
         return
     by_norad = {r.norad_cat_id: r for r in selected}
     with _evidence_lock:
         max_entries = max(1, config.MANEUVER_MAX_EVIDENCE_ENTRIES)
+        returned_list = list(returned_events) if returned_events is not None else []
+        returned_ids = {ev.event_id for ev in returned_list}
         maneuverable_evs = [
             ev for ev in events
-            if ev.object_a.category != SatelliteCategory.DEBRIS or ev.object_b.category != SatelliteCategory.DEBRIS
+            if ev.event_id not in returned_ids
+            and (ev.object_a.category != SatelliteCategory.DEBRIS or ev.object_b.category != SatelliteCategory.DEBRIS)
         ]
         passive_evs = [
             ev for ev in events
-            if ev.object_a.category == SatelliteCategory.DEBRIS and ev.object_b.category == SatelliteCategory.DEBRIS
+            if ev.event_id not in returned_ids
+            and ev.object_a.category == SatelliteCategory.DEBRIS
+            and ev.object_b.category == SatelliteCategory.DEBRIS
         ]
-        prioritized = (maneuverable_evs + passive_evs)[:max_entries]
+        prioritized = (returned_list + maneuverable_evs + passive_evs)[:max_entries]
         # Register lowest-priority first so maneuverable/closest events sit at the MRU end and never self-evict
         for ev in reversed(prioritized):
             rec_a = by_norad.get(ev.object_a.norad_cat_id)
@@ -2634,13 +2695,28 @@ def _run_screening_core(
     dataset_id: str,
     evaluator: Optional[StateEvaluator] = None,
     cancel_event: Optional[threading.Event] = None,
+    timeout_seconds: Optional[float] = None,
+    progress_callback: Optional[Callable[[str, Optional[int], Optional[int]], None]] = None,
+    diag_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[ScreeningSummary, List[ConjunctionEvent], bool]:
     t0_wall = time.perf_counter()
-    deadline = t0_wall + COLLISION_SCREENING_TIMEOUT_SECONDS
+    eff_timeout = COLLISION_SCREENING_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
+    deadline = t0_wall + eff_timeout
+
+    def _emit_prog(stage: str, done: Optional[int] = None, total: Optional[int] = None) -> None:
+        if progress_callback is not None:
+            try:
+                progress_callback(stage, done, total)
+            except Exception:
+                pass
+
+    _emit_prog("preparing_dataset", None, None)
     coarse_times = orbit_service.generate_trajectory_timestamps(
         start_time=start_utc,
         duration_hours=horizon_hours,
         step_seconds=step_seconds,
+        max_duration_hours=max(float(COLLISION_MAX_HORIZON_HOURS), float(COLLISION_BG_MAX_HORIZON_HOURS)),
+        max_samples=max(ORBIT_MAX_SAMPLES_PER_OBJECT, 20165),
     )
     num_objects = len(selected)
     num_pairs = len(pairs)
@@ -2677,11 +2753,13 @@ def _run_screening_core(
 
     w_start = 0
     w_step = max(1, window_t - 1)
+    total_intervals_est = max(1, num_times - 1)
     while w_start < num_times:
         if cancel_event is not None and cancel_event.is_set():
             broad_budget_hit = True
             break
         w_end = min(w_start + window_t, num_times)
+        _emit_prog("propagating", w_start, total_intervals_est)
         window_times = coarse_times[w_start:w_end]
         t_prop0 = time.perf_counter()
         pos_w, vel_w, valid_w, w_warns = _propagate_window(
@@ -2760,6 +2838,7 @@ def _run_screening_core(
             diag_acc=diag_acc,
         )
         fully_evaluated_pairs &= win_fully_evaluated
+        _emit_prog("broad_phase", min(total_intervals_est, w_end - 1), total_intervals_est)
         if hit:
             broad_budget_hit = True
             break
@@ -2769,6 +2848,7 @@ def _run_screening_core(
 
     active_eval = evaluator if evaluator is not None else _make_sgp4_pair_evaluator(selected)
     refine_diag_extra: Dict[str, Any] = {}
+    _emit_prog("refining", 0, max(1, len(candidates)))
     t_ref0 = time.perf_counter()
     (
         raw_events,
@@ -2791,9 +2871,11 @@ def _run_screening_core(
         cancel_event=cancel_event,
         use_sgp4_batch=(evaluator is None),
         diag_extra=refine_diag_extra,
+        progress_callback=progress_callback,
     )
     refinement_ms = (time.perf_counter() - t_ref0) * 1000.0
 
+    _emit_prog("deduplicating", None, None)
     t_ded0 = time.perf_counter()
     deduped_events = _deduplicate_and_sort_events(
         raw_events, pairs, selected, active_eval, step_seconds=step_seconds
@@ -2860,8 +2942,7 @@ def _run_screening_core(
 
     req_alg = _get_broadphase_mode()
     act_alg = str(diag_acc.get("actual_algorithm") or "none")
-    _record_diagnostics(
-        ScreeningDiagnostics(
+    diag_obj = ScreeningDiagnostics(
             algorithm_mode=act_alg,
             requested_algorithm=req_alg,
             actual_algorithm_used=act_alg,
@@ -2899,8 +2980,11 @@ def _run_screening_core(
             stored_event_limit=COLLISION_MAX_STORED_EVENTS,
             completeness_reasons=tuple(completeness_reasons_list),
             exhausted_budgets=tuple(exhausted_budgets_list),
-        )
     )
+    _record_diagnostics(diag_obj)
+    if diag_out is not None:
+        diag_out.update(asdict(diag_obj))
+    _emit_prog("preparing_results", None, None)
 
     if fully_screened_pairs == 0 and partial_pairs == 0 and num_pairs > 0:
         completeness = ScreeningCompleteness.FAILED
@@ -3213,7 +3297,9 @@ def screen_collisions(
 
     assert owned_slot is not None
     acquired = False
+    exec_acquired = False
     sem = _capacity_semaphore
+    run_cancel_event = threading.Event()
     try:
         if _shutdown_flag.is_set():
             raise ScreeningOverloadError("Collision screening is shutting down.")
@@ -3222,12 +3308,19 @@ def screen_collisions(
             raise ScreeningOverloadError(
                 "Collision screening capacity is temporarily exhausted; please retry shortly."
             )
+        exec_acquired = acquire_execution_slot(blocking=True, timeout=COLLISION_QUEUE_TIMEOUT_SECONDS)
+        if not exec_acquired:
+            raise ScreeningOverloadError(
+                "Collision screening execution slot is busy; please retry shortly."
+            )
         if _shutdown_flag.is_set():
             raise ScreeningOverloadError("Collision screening is shutting down.")
 
         executor = _get_active_executor()
         if _shutdown_flag.is_set():
             raise ScreeningOverloadError("Collision screening is shutting down.")
+
+        composite_cancel = _CompositeCancelEvent(run_cancel_event, _shutdown_flag)
 
         def _worker_task() -> None:
             global _latest_completed_summary, _latest_completed_dataset_id, _latest_completed_scope
@@ -3253,34 +3346,36 @@ def screen_collisions(
                     offline_mode,
                     dataset_id,
                     evaluator=None,
-                    cancel_event=_shutdown_flag,
+                    cancel_event=composite_cancel,  # type: ignore[arg-type]
                 )
                 summary, events, is_complete = res
-                _register_trusted_screening_evidence(
-                    events,
-                    selected,
-                    dataset_id,
-                    metadata_digest,
-                    summary.completeness,
-                    eval_ref_time,
-                )
-                if is_complete:
-                    with _cache_lock:
-                        if _cache_generation == start_gen:
-                            _result_cache[cache_key] = (time.monotonic(), summary, events, True)
-                            _result_cache_evidence_meta[cache_key] = (tuple(selected), dataset_id, metadata_digest)
-                            _result_cache.move_to_end(cache_key)
-                            while len(_result_cache) > COLLISION_RESULT_CACHE_MAX_SIZE:
-                                evicted_k, _ = _result_cache.popitem(last=False)
-                                _result_cache_evidence_meta.pop(evicted_k, None)
-                            if fast_key is not None:
-                                _fast_cache_key_map[fast_key] = cache_key
-                                _fast_cache_key_map.move_to_end(fast_key)
-                                while len(_fast_cache_key_map) > COLLISION_RESULT_CACHE_MAX_SIZE * 4:
-                                    _fast_cache_key_map.popitem(last=False)
-                            _latest_completed_summary = summary
-                            _latest_completed_dataset_id = dataset_id
-                            _latest_completed_scope = (mode, target_norad_id, norm_cat)
+                if not composite_cancel.is_set():
+                    _register_trusted_screening_evidence(
+                        events,
+                        selected,
+                        dataset_id,
+                        metadata_digest,
+                        summary.completeness,
+                        eval_ref_time,
+                        returned_events=events[:limit],
+                    )
+                    if is_complete:
+                        with _cache_lock:
+                            if _cache_generation == start_gen:
+                                _result_cache[cache_key] = (time.monotonic(), summary, events, True)
+                                _result_cache_evidence_meta[cache_key] = (tuple(selected), dataset_id, metadata_digest)
+                                _result_cache.move_to_end(cache_key)
+                                while len(_result_cache) > COLLISION_RESULT_CACHE_MAX_SIZE:
+                                    evicted_k, _ = _result_cache.popitem(last=False)
+                                    _result_cache_evidence_meta.pop(evicted_k, None)
+                                if fast_key is not None:
+                                    _fast_cache_key_map[fast_key] = cache_key
+                                    _fast_cache_key_map.move_to_end(fast_key)
+                                    while len(_fast_cache_key_map) > COLLISION_RESULT_CACHE_MAX_SIZE * 4:
+                                        _fast_cache_key_map.popitem(last=False)
+                                _latest_completed_summary = summary
+                                _latest_completed_dataset_id = dataset_id
+                                _latest_completed_scope = (mode, target_norad_id, norm_cat)
                 owned_slot.result = res
             except BaseException as exc:
                 owned_slot.error = exc
@@ -3289,10 +3384,13 @@ def screen_collisions(
                     if _inflight_futures.get(cache_key) is owned_slot:
                         _inflight_futures.pop(cache_key, None)
                 owned_slot.done.set()
+                release_execution_slot()
                 sem.release()
 
         executor.submit(_worker_task)
     except BaseException as exc:
+        if exec_acquired:
+            release_execution_slot()
         if acquired:
             sem.release()
         with _cache_lock:
@@ -3303,6 +3401,7 @@ def screen_collisions(
         raise
 
     if not owned_slot.done.wait(timeout=COLLISION_SCREENING_TIMEOUT_SECONDS + 5.0):
+        run_cancel_event.set()
         raise ScreeningOverloadError(
             "Collision screening exceeded execution time budget; reduce horizon_hours or use a narrower mode."
         )
