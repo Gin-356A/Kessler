@@ -383,7 +383,7 @@ export function sendAiChat(
     method: 'POST',
     body: request,
     signal,
-    timeoutMs: 55000,
+    timeoutMs: 130000,
   });
 }
 

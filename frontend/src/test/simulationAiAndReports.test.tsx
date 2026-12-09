@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FlightDirectorView } from '@/components/dashboard/FlightDirectorView';
 import { ReportsView } from '@/components/dashboard/ReportsView';
+import { SafeMarkdown } from '@/components/common/SafeMarkdown';
 import { MissionControlProvider, useMissionControl } from '@/state/missionControlContext';
 import * as endpoints from '@/api/endpoints';
 import type { DecisionSupportResponse, SimulationScenarioMetadata } from '@/types/api';
@@ -204,5 +205,22 @@ describe('Step 11 FlightDirector & Reports simulation integration', () => {
     await waitFor(() => {
       expect(pdfSpy).toHaveBeenCalledWith('sim_step11_demo', null, null);
     });
+  });
+
+  it('renders SafeMarkdown without raw syntax or unsafe javascript links', () => {
+    render(
+      <SafeMarkdown
+        content={
+          '**Mode A**: Miss `0.424616 km`.\n\n- [Safe Link](https://nasa.gov)\n- [Bad Link](javascript:alert(1))'
+        }
+      />,
+    );
+    expect(screen.getAllByText('Mode A').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('0.424616 km').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/\*\*Mode A\*\*/)).not.toBeInTheDocument();
+    const safeLink = screen.getByRole('link', { name: 'Safe Link' });
+    expect(safeLink).toHaveAttribute('href', 'https://nasa.gov');
+    expect(screen.queryByRole('link', { name: /Bad Link/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Bad Link/)).toBeInTheDocument();
   });
 });

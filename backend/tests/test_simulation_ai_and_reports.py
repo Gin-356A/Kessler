@@ -608,3 +608,113 @@ def test_pdf_export_all_four_modes_and_version_consistency():
     pdf_b = simulation_report_service.render_simulation_report_pdf_bytes(rep_b)
     text_b = "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(pdf_b)).pages)
     assert "0.000 km" in text_b and "hypothetical" in text_b.lower() and "counterfactual" in text_b.lower()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" and os.getenv("KESSLER_RUN_ASGI_TESTS") != "1",
+    reason="Windows sandbox blocks asyncio socketpair; run locally with KESSLER_RUN_ASGI_TESTS=1",
+)
+def test_contradictory_llm_claims_rejected_and_physics_separated():
+    from app.services import decision_support_service
+
+    meta_a = simulation_service.create_archived_demo_scenario(
+        SimulationArchivedDemoRequest(
+            mode=SimulationMode.PREDICTED_CLOSE_APPROACH,
+            window_before_seconds=20.0,
+            window_after_seconds=20.0,
+            step_seconds=5.0,
+        ),
+        session_id="sess-sem",
+    )
+    settings = llm_config_service.build_and_validate_ai_settings({"AI_ENABLED": "1", "AI_MODEL_ID": "mock-model"})
+
+    # 1. Exact reported bug: correct numbers, but denies active Mode A simulation -> MUST reject
+    resp_denial = asyncio.run(
+        simulation_ai_service.handle_simulation_decision_support(
+            DecisionSupportRequest(
+                user_query="Explain the active Mode A simulation, including its predicted miss distance, relative speed at TCA, risk score and collision uncertainty.",
+                simulation_scenario_id=meta_a.scenario_id,
+                simulation_session_id="sess-sem",
+            ),
+            settings_override=settings,
+            adapter_override=_FakeAdapter(
+                "There is no active Mode A simulation present in the context, although miss distance is 0.424616 km, speed is 11.608258 km/s, and risk is 76.7865/100 (CRITICAL)."
+            ),
+            retrieval_fn=_mock_retrieval,
+        )
+    )
+    assert resp_denial.outcome_status == DecisionOutcomeStatus.DETERMINISTIC_FALLBACK
+    assert resp_denial.ai_interpretation is None
+    assert "Mode A" in resp_denial.direct_answer
+    assert "0.424616 km" in resp_denial.direct_answer
+
+    # 2. Mode A mischaracterized as hypothetical Mode B -> rejected
+    resp_mode_flip = asyncio.run(
+        simulation_ai_service.handle_simulation_decision_support(
+            DecisionSupportRequest(
+                user_query="Explain Mode A",
+                simulation_scenario_id=meta_a.scenario_id,
+                simulation_session_id="sess-sem",
+            ),
+            settings_override=settings,
+            adapter_override=_FakeAdapter("This is a hypothetical collision where Mode B is active at 0.424616 km."),
+            retrieval_fn=_empty_retrieval,
+        )
+    )
+    assert resp_mode_flip.outcome_status == DecisionOutcomeStatus.DETERMINISTIC_FALLBACK
+    assert resp_mode_flip.ai_interpretation is None
+
+    # 3. Unperformed secondary screening claimed performed -> rejected
+    simulation_service.compute_avoidance_for_scenario(
+        meta_a.scenario_id,
+        SimulationAvoidanceRequest(target_role=SimulationObjectRole.PRIMARY, lead_time_seconds=1800.0, along_track_m_s=1.0),
+        session_id="sess-sem",
+    )
+    resp_sec = asyncio.run(
+        simulation_ai_service.handle_simulation_decision_support(
+            DecisionSupportRequest(
+                user_query="Is it safe?",
+                simulation_scenario_id=meta_a.scenario_id,
+                simulation_session_id="sess-sem",
+            ),
+            settings_override=settings,
+            adapter_override=_FakeAdapter("Secondary screening was performed and verified safe against all other satellites."),
+            retrieval_fn=_empty_retrieval,
+        )
+    )
+    assert resp_sec.outcome_status == DecisionOutcomeStatus.DETERMINISTIC_FALLBACK
+    assert resp_sec.ai_interpretation is None
+
+    # 4. Valid grounded Mode A response -> ai_interpretation populated, direct_answer remains deterministic physics
+    resp_valid = asyncio.run(
+        simulation_ai_service.handle_simulation_decision_support(
+            DecisionSupportRequest(
+                user_query="Explain the active Mode A simulation.",
+                simulation_scenario_id=meta_a.scenario_id,
+                simulation_session_id="sess-sem",
+            ),
+            settings_override=settings,
+            adapter_override=_FakeAdapter(
+                "Mode A (predicted_close_approach) shows STARLINK-2105 and STARLINK-2654 at 0.424616 km and 11.608258 km/s."
+            ),
+            retrieval_fn=_mock_retrieval,
+        )
+    )
+    assert resp_valid.outcome_status == DecisionOutcomeStatus.SUCCEEDED_GROUNDED
+    assert resp_valid.ai_interpretation is not None
+    assert "Mode A" in resp_valid.ai_interpretation.explanation
+    assert resp_valid.direct_answer.startswith("**Deterministic Simulation Assessment**")
+
+    # 5. Missing simulation context after refresh -> CLARIFICATION_REQUIRED (SIMULATION_CONTEXT_MISSING)
+    resp_missing = asyncio.run(
+        decision_support_service.handle_decision_support(
+            DecisionSupportRequest(
+                user_query="Explain the active Mode A simulation.",
+                simulation_scenario_id=None,
+            ),
+            settings_override=settings,
+        )
+    )
+    assert resp_missing.outcome_status == DecisionOutcomeStatus.CLARIFICATION_REQUIRED
+    assert resp_missing.clarification is not None
+    assert resp_missing.clarification.reason_code == "SIMULATION_CONTEXT_MISSING"

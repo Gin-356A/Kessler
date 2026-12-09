@@ -547,6 +547,27 @@ async def handle_decision_support(
             error=AIErrorInfo(code=AIErrorCode.CONTEXT_STALE, message=str(exc), retryable=True),
         )
 
+    if re.search(
+        r"\b(active\s+mode\s+[ab]|active\s+simulation|this\s+simulation|simulation\s+scenario)\b",
+        request.user_query.lower(),
+    ):
+        msg = (
+            "No active Simulation Lab scenario is attached to this request (for example after a page "
+            "refresh or clearing simulation context). Open Simulation Lab, load or generate a scenario, "
+            "and click 'Analyze with Flight Director'."
+        )
+        return DecisionSupportResponse(
+            request_id=req_id,
+            session_id=session_state.session_id,
+            context_version=session_state.context_version,
+            generated_at_utc=datetime.now(timezone.utc),
+            resolved_intent=DecisionIntent.CLARIFICATION_NEEDED,
+            outcome_status=DecisionOutcomeStatus.CLARIFICATION_REQUIRED,
+            direct_answer=msg,
+            clarification=ClarificationPrompt(reason_code="SIMULATION_CONTEXT_MISSING", message=msg),
+            timings=InferenceTimings(total_ms=max(0.0, (time.monotonic() - t0) * 1000.0)),
+        )
+
     t_route0 = time.monotonic()
     routing = intent_routing_service.resolve_intent_and_entities(request, session_state)
     stage_timings["routing_ms"] = (time.monotonic() - t_route0) * 1000.0

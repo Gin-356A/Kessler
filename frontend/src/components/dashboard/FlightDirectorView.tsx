@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SafeMarkdown } from '@/components/common/SafeMarkdown';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   Activity,
@@ -747,9 +748,7 @@ export function FlightDirectorView({
                           <div className="text-sm font-semibold text-[#0B1220]">
                             Authoritative server physics answer
                           </div>
-                          <p className="whitespace-pre-wrap leading-relaxed text-[#0B1220] text-base">
-                            {turn.response.direct_answer}
-                          </p>
+                          <SafeMarkdown content={turn.response.direct_answer} className="text-[#0B1220]" />
                         </div>
 
                         {turn.response.authoritative_facts.length > 0 ? (
@@ -776,12 +775,18 @@ export function FlightDirectorView({
                         {turn.response.ai_interpretation ? (
                           <div className="border-l-2 border-l-[#2F4BC0] bg-[#EEF2FF]/75 px-4 py-3.5 space-y-1.5 rounded-r-lg">
                             <div className="text-sm font-semibold text-[#2F4BC0]">
-                              Optional AI summary (verify against facts above)
+                              Optional AI interpretation (verify against authoritative physics above)
                             </div>
-                            <p className="font-medium text-[#0B1220] text-base">{turn.response.ai_interpretation.summary}</p>
-                            <p className="whitespace-pre-wrap leading-relaxed text-[#3B4558] text-base">
-                              {turn.response.ai_interpretation.explanation}
-                            </p>
+                            <div className="font-medium text-[#0B1220]">
+                              <SafeMarkdown content={turn.response.ai_interpretation.summary} />
+                            </div>
+                            {turn.response.ai_interpretation.explanation.trim() !==
+                            turn.response.ai_interpretation.summary.trim() ? (
+                              <SafeMarkdown
+                                content={turn.response.ai_interpretation.explanation}
+                                className="text-[#3B4558]"
+                              />
+                            ) : null}
                           </div>
                         ) : (
                           <div className="border-l-2 border-l-[#0B1220]/25 pl-3.5 py-1 text-sm text-[#3B4558]">

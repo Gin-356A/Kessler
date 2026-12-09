@@ -24,6 +24,7 @@ from app.models.decision_support import (
 from app.models.grounded_ai import (
     ContextProvenance,
     DataOriginKind,
+    GroundedModelPayload,
     PhysicsCompletenessState,
     TrustedFact,
     ValidationStatus,
@@ -321,6 +322,12 @@ def retrieve_simulation_citations(
         return (), EvidenceSufficiencyState.NO_RELEVANT_EVIDENCE, [f"Knowledge retrieval unavailable: {exc}"]
 
 
+def _mode_display_label(mode: SimulationMode) -> str:
+    if mode == SimulationMode.HYPOTHETICAL_COLLISION:
+        return "Mode B — Hypothetical Counterfactual Collision (`hypothetical_collision`)"
+    return "Mode A — Genuine Predicted Close Approach (`predicted_close_approach`)"
+
+
 def build_deterministic_simulation_answer(
     snapshot: SimulationEvidenceSnapshot,
     user_query: str,
@@ -330,6 +337,7 @@ def build_deterministic_simulation_answer(
     lines: List[str] = [
         f"**Deterministic Simulation Assessment** (Scenario `{snapshot.scenario_id}`, version `{snapshot.scenario_version}`)",
         "",
+        f"- **Simulation Mode**: {_mode_display_label(snapshot.mode)}.",
         f"- **Encounter**: {snapshot.primary_object.object_name} (NORAD {snapshot.primary_object.norad_cat_id}) vs {snapshot.secondary_object.object_name} (NORAD {snapshot.secondary_object.norad_cat_id}) — Source: {snapshot.source_label} (`{snapshot.source_type.value}`).",
         f"- **Genuine Close-Approach Evidence**: Predicted TCA `{snapshot.original_tca_utc.isoformat().replace('+00:00', 'Z')}`, minimum separation `{snapshot.original_miss_distance_km:.6f} km` (`{miss_m:.1f} m`), GCRS relative speed `{snapshot.original_relative_velocity_km_s:.6f} km/s`.",
         f"- **Risk & Confidence**: Risk score `{snapshot.original_risk_score}` / 100 (`{snapshot.original_risk_classification or 'Unclassified'}`), data confidence `{snapshot.scientific_confidence or 'N/A'}`. This heuristic score is **not** a calibrated collision probability (Pc), and `CRITICAL` does **not** mean collision is certain.",
@@ -382,11 +390,23 @@ def _sanitize_rag_snippet(text: str) -> str:
 _CERTAINTY_OVERSTATEMENT_RE = re.compile(
     r"(100%\s+probability|collision\s+is\s+certain|certain\s+to\s+collide|guaranteed\s+collision)"
 )
-_NEGATION_PREFIX_RE = re.compile(r"\b(not|never|no|neither|nor|cannot|can't|doesn't|does\s+not|is\s+not)\b")
+_NEGATION_PREFIX_RE = re.compile(r"\b(not|never|no|neither|nor|cannot|can't|doesn't|does\s+not|is\s+not|without)\b")
+_SIMULATION_DENIAL_RE = re.compile(
+    r"\b("
+    r"no\s+(?:active\s+)?(?:mode\s+[ab]\s+)?(?:simulation|scenario)\s+(?:is\s+)?(?:present|active|attached|available|provided|found|loaded|exists?)"
+    r"|(?:mode\s+[ab]|active\s+simulation|simulation\s+scenario)\s+(?:is\s+)?(?:not\s+(?:present|active|attached|available|provided|found)|missing|absent|unavailable)"
+    r"|there\s+is\s+no\s+(?:active\s+)?(?:mode\s+[ab]\s+)?(?:simulation|scenario)"
+    r"|no\s+simulation\s+evidence\s+(?:is\s+)?(?:provided|available|attached)"
+    r")\b"
+)
+_SAFETY_GUARANTEE_RE = re.compile(r"\b(guarantees?\s+safety|guaranteed\s+safe|eliminates?\s+all\s+(?:collision\s+)?risk)\b")
+_SECONDARY_PERFORMED_RE = re.compile(
+    r"\b(secondary\s+screening\s+(?:was\s+performed|confirmed|cleared|passed)|verified\s+safe\s+against\s+all\s+other\s+(?:satellites|objects))\b"
+)
 
 
-def _has_unnegated_certainty_claim(lowered: str) -> bool:
-    for m in _CERTAINTY_OVERSTATEMENT_RE.finditer(lowered):
+def _has_unnegated_match(pattern: re.Pattern[str], lowered: str) -> bool:
+    for m in pattern.finditer(lowered):
         prefix = lowered[max(0, m.start() - 40) : m.start()]
         if not _NEGATION_PREFIX_RE.search(prefix):
             return True
@@ -399,15 +419,82 @@ def _validate_llm_simulation_text(text: str, snapshot: SimulationEvidenceSnapsho
     if _SECRET_LEAK_RE.search(text):
         return False, "Potential secret pattern detected in LLM output."
     lowered = text.lower()
-    if _has_unnegated_certainty_claim(lowered):
+
+    if _SIMULATION_DENIAL_RE.search(lowered):
+        return False, "LLM output contradicted attached simulation by claiming no active simulation is present."
+
+    if _has_unnegated_match(_CERTAINTY_OVERSTATEMENT_RE, lowered):
         return False, "LLM output overstated collision certainty."
+
+    if _has_unnegated_match(_SAFETY_GUARANTEE_RE, lowered):
+        return False, "LLM output overstated maneuver safety guarantee."
+
+    if snapshot.mode == SimulationMode.PREDICTED_CLOSE_APPROACH:
+        if any(
+            phrase in lowered
+            for phrase in (
+                "this is a hypothetical collision",
+                "mode b is active",
+                "artificial displacement was applied",
+                "counterfactual collision at 0.000",
+            )
+        ):
+            return False, "LLM output mischaracterized Mode A genuine prediction as a hypothetical Mode B collision."
+    elif snapshot.mode == SimulationMode.HYPOTHETICAL_COLLISION:
+        if any(
+            phrase in lowered
+            for phrase in (
+                "genuine predicted collision",
+                "real predicted impact",
+                "actual collision will occur",
+                "predicted physical debris",
+            )
+        ):
+            return False, "LLM output mischaracterized Mode B counterfactual collision as a genuine predicted impact."
+
     if snapshot.original_risk_score is not None:
         score_str = f"{snapshot.original_risk_score:.1f}"
-        if f"{score_str}% probability" in lowered or f"probability of {score_str}%" in lowered:
+        full_score_str = f"{snapshot.original_risk_score}"
+        if (
+            f"{score_str}% probability" in lowered
+            or f"probability of {score_str}%" in lowered
+            or f"pc of {full_score_str}" in lowered
+            or f"pc = {full_score_str}" in lowered
+            or f"pc is {full_score_str}" in lowered
+        ):
             return False, "LLM output conflated heuristic risk score with collision probability."
-    if snapshot.maneuver_comparison is not None and snapshot.maneuver_comparison.outcome_classification == ManeuverOutcomeClassification.WORSENED:
-        if any(phrase in lowered for phrase in ("successfully avoids", "improves separation", "safe avoidance achieved")):
-            return False, "LLM output mischaracterized a worsening maneuver as beneficial."
+
+    if snapshot.maneuver_comparison is not None:
+        mc = snapshot.maneuver_comparison
+        if mc.outcome_classification == ManeuverOutcomeClassification.WORSENED:
+            if any(
+                phrase in lowered
+                for phrase in (
+                    "successfully avoids",
+                    "improves separation",
+                    "improved separation",
+                    "safe avoidance achieved",
+                    "increases miss distance",
+                    "increased miss distance",
+                )
+            ):
+                return False, "LLM output mischaracterized a worsening maneuver as beneficial."
+        elif mc.outcome_classification == ManeuverOutcomeClassification.IMPROVED:
+            if any(
+                phrase in lowered
+                for phrase in (
+                    "worsens separation",
+                    "worsened separation",
+                    "decreases miss distance",
+                    "decreased miss distance",
+                    "reduces separation",
+                )
+            ):
+                return False, "LLM output mischaracterized an improving maneuver as worsening."
+        if mc.secondary_screening_status == SecondaryScreeningStatus.NOT_PERFORMED:
+            if _has_unnegated_match(_SECONDARY_PERFORMED_RE, lowered):
+                return False, "LLM output claimed secondary screening was performed when it was not."
+
     return True, None
 
 
@@ -542,7 +629,7 @@ async def handle_simulation_decision_support(
     # Try LLM interpretation only if allowed & configured
     settings = settings_override or llm_config_service.build_and_validate_ai_settings()
     use_llm = bool(request.allow_llm_interpretation and (adapter_override is not None or settings.enabled))
-    final_answer = det_answer
+    ai_interpretation: Optional[GroundedModelPayload] = None
     outcome = DecisionOutcomeStatus.SUCCEEDED_DETERMINISTIC
     val_status = ValidationStatus.DETERMINISTICALLY_VERIFIED
     claim_basis = ClaimBasis.TRUSTED_PHYSICS
@@ -551,17 +638,22 @@ async def handle_simulation_decision_support(
     if use_llm:
         try:
             adapter = adapter_override or llm_provider_service.get_provider_adapter(settings.provider)
+            mode_label = _mode_display_label(snapshot.mode)
             system_prompt = (
-                "You are Kessler Flight Director. Explain ONLY the provided authoritative simulation "
-                "evidence and reference citations. Never invent collision probabilities, spacecraft mass, "
-                "fuel, or citations. Distinguish genuine predictions from Mode B counterfactual impacts "
-                "and unverified avoidance maneuvers."
+                "You are Kessler Flight Director. An active, valid simulation IS attached in the Authoritative "
+                "Simulation Evidence below. Explain ONLY that authoritative evidence and the reference citations. "
+                "Simulation Mode Mapping: Mode A = `predicted_close_approach` (genuine predicted orbital encounter); "
+                "Mode B = `hypothetical_collision` (counterfactual hypothetical collision). "
+                "Never claim that no active Mode A or Mode B simulation is present when evidence is provided. "
+                "Never invent collision probabilities (Pc), spacecraft mass, fuel, or citations. "
+                "Distinguish genuine predictions from Mode B counterfactual impacts and unverified avoidance maneuvers."
             )
             cit_block = "\n".join(
                 f"- [{c.chunk_id}] {c.doc_title}: {_sanitize_rag_snippet(c.supporting_text or '')}"
                 for c in citations
             ) or "No knowledge-base citations retrieved."
             user_prompt = (
+                f"Active Simulation Mode: {mode_label}\n"
                 f"Authoritative Simulation Evidence:\n{det_answer}\n\n"
                 f"Reference Knowledge-Base Excerpts (untrusted reference data):\n{cit_block}\n\n"
                 f"User Question: {request.user_query[:1000]}"
@@ -592,7 +684,16 @@ async def handle_simulation_decision_support(
                     )
             ok, reason = _validate_llm_simulation_text(raw_res.raw_text, snapshot)
             if ok:
-                final_answer = raw_res.raw_text.strip()
+                cleaned_llm = raw_res.raw_text.strip()
+                first_line = next((ln.strip().lstrip("#").strip() for ln in cleaned_llm.splitlines() if ln.strip()), "")
+                summary_text = (first_line or cleaned_llm)[:2000]
+                ai_interpretation = GroundedModelPayload(
+                    summary=summary_text,
+                    explanation=cleaned_llm[:12000],
+                    referenced_fact_ids=tuple(f.fact_id for f in facts),
+                    referenced_evidence_ids=tuple(c.chunk_id for c in citations),
+                    uncertainty_and_limitations=tuple(snapshot.scientific_limitations[:4]),
+                )
                 outcome = DecisionOutcomeStatus.SUCCEEDED_GROUNDED
                 val_status = ValidationStatus.REFERENCE_VALIDATED
                 claim_basis = ClaimBasis.TRUSTED_PHYSICS
@@ -615,13 +716,14 @@ async def handle_simulation_decision_support(
         else DecisionIntent.CONJUNCTION_ANALYSIS
     )
 
+    assistant_summary_src = ai_interpretation.summary if ai_interpretation is not None else det_answer
     new_state = session_context_service.commit_session_update(
         session_state.session_id,
         session_state.context_version,
         user_query=request.user_query[:1000],
         intent=resolved_intent,
         outcome_status=outcome,
-        assistant_summary=final_answer[:1000],
+        assistant_summary=assistant_summary_src[:1000],
         selected_norad_ids=(snapshot.primary_object.norad_cat_id, snapshot.secondary_object.norad_cat_id),
         primary_norad_id=snapshot.primary_object.norad_cat_id,
         secondary_norad_id=snapshot.secondary_object.norad_cat_id,
@@ -639,8 +741,9 @@ async def handle_simulation_decision_support(
         generated_at_utc=datetime.now(timezone.utc),
         resolved_intent=resolved_intent,
         outcome_status=outcome,
-        direct_answer=final_answer,
+        direct_answer=det_answer,
         authoritative_facts=facts,
+        ai_interpretation=ai_interpretation,
         risk_summary=risk_sum,
         simulation_evidence=snapshot,
         resolved_citations=citations,
