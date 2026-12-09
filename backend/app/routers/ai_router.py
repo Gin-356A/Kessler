@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.decision_support import (
@@ -105,8 +105,15 @@ def delete_ai_session(session_id: str) -> SessionDeleteResponse:
 
 
 @router.post("/chat", response_model=DecisionSupportResponse)
-async def ai_chat(request: DecisionSupportRequest) -> DecisionSupportResponse:
+async def ai_chat(
+    request: DecisionSupportRequest,
+    x_kessler_session_id: Optional[str] = Header(default=None, alias="X-Kessler-Session-Id"),
+) -> DecisionSupportResponse:
+    if request.simulation_scenario_id and not request.simulation_session_id and x_kessler_session_id:
+        request = request.model_copy(update={"simulation_session_id": x_kessler_session_id})
     resp = await decision_support_service.handle_decision_support(request)
+    if resp.outcome_status == DecisionOutcomeStatus.REJECTED_GENERATION and resp.error is not None:
+        raise HTTPException(status_code=403, detail=resp.error.message)
     if resp.error is not None:
         code = resp.error.code
         if resp.clarification is not None and resp.clarification.reason_code == "SESSION_NOT_FOUND":

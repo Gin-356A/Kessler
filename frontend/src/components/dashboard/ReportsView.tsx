@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
-import { AlertTriangle, FileText, Printer, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, Download, FileText, Printer, ShieldAlert } from 'lucide-react';
+import { downloadSimulationReportPdf } from '@/api/endpoints';
 import { PageOrbitalBackdrop } from '@/components/ui/PageOrbitalBackdrop';
 import { MOTION_EASE } from '@/components/ui/motion';
 import { Badge, Button } from '@/components/ui/primitives';
@@ -14,6 +15,9 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
     latestRiskByEventId,
     latestManeuverAssessment,
     latestManeuverSimulation,
+    latestSimulationScenario,
+    latestSimulationAvoidance,
+    latestSimulationAiResponse,
     setActiveTab,
     datasetIdentity,
   } = useMissionControl();
@@ -21,6 +25,8 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
   const prefersReduced = useReducedMotion();
   const [riskOnlyFilter, setRiskOnlyFilter] = useState(false);
   const [includeVectors, setIncludeVectors] = useState(true);
+  const [pdfExporting, setPdfExporting] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   const generatedUtc = useMemo(() => new Date().toISOString(), []);
 
@@ -33,7 +39,42 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
     });
   }, [latestScreening, latestRiskByEventId, riskOnlyFilter]);
 
-  const hasAnyVerifiedData = Boolean(latestScreening || latestManeuverAssessment);
+  const hasAnyVerifiedData = Boolean(
+    latestScreening || latestManeuverAssessment || latestSimulationScenario,
+  );
+
+  const matchingAiResponse =
+    latestSimulationScenario &&
+    latestSimulationAiResponse?.simulation_evidence?.scenario_id === latestSimulationScenario.scenario_id
+      ? latestSimulationAiResponse
+      : null;
+
+  const handleDownloadSimulationPdf = async () => {
+    if (!latestSimulationScenario || pdfExporting) return;
+    setPdfExporting(true);
+    setPdfError(null);
+    try {
+      const evSnap = matchingAiResponse?.simulation_evidence;
+      const aiVer = evSnap ? `${evSnap.scenario_version}:${evSnap.avoidance_version}` : null;
+      const { blob, filename } = await downloadSimulationReportPdf(
+        latestSimulationScenario.scenario_id,
+        matchingAiResponse?.direct_answer ?? null,
+        aiVer,
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'PDF export failed.');
+    } finally {
+      setPdfExporting(false);
+    }
+  };
 
   if (!hasAnyVerifiedData) {
     return (
@@ -50,7 +91,10 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
             Reports assemble strictly from completed Conjunction screenings and Maneuver studies with no fabricated telemetry. Run a sweep first to generate a printable engineering dossier.
           </p>
           <div className="flex flex-wrap justify-center gap-2.5 pt-1">
-            <Button variant="primary" size="md" onClick={() => setActiveTab('conjunctions')}>
+            <Button variant="primary" size="md" onClick={() => setActiveTab('simulation-lab')}>
+              Open Simulation Lab
+            </Button>
+            <Button variant="default" size="md" onClick={() => setActiveTab('conjunctions')}>
               Open Conjunctions
             </Button>
             <Button variant="default" size="md" onClick={() => setActiveTab('maneuvers')}>
@@ -91,6 +135,12 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
                 {latestManeuverAssessment ? 'Attached' : 'None'}
               </dd>
             </div>
+            <div className="flex items-center justify-between py-2.5">
+              <dt className="text-sm text-[#3B4558]">Simulation dossier</dt>
+              <dd className="font-display text-lg font-semibold text-[#0B1220]">
+                {latestSimulationScenario ? latestSimulationScenario.scenario_id : 'None'}
+              </dd>
+            </div>
           </dl>
 
           <div className="space-y-1 border-t border-[#0B1220]/12 pt-4">
@@ -115,15 +165,34 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
             </label>
           </div>
 
-          <Button
-            variant="primary"
-            size="md"
-            className="w-full"
-            onClick={() => window.print()}
-          >
-            <Printer className="h-4 w-4" aria-hidden="true" />
-            <span>Print dossier</span>
-          </Button>
+          <div className="space-y-2.5">
+            {latestSimulationScenario ? (
+              <Button
+                variant="ink"
+                size="md"
+                className="w-full"
+                disabled={pdfExporting}
+                onClick={() => void handleDownloadSimulationPdf()}
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+                <span>{pdfExporting ? 'Exporting PDF...' : 'Download Simulation PDF'}</span>
+              </Button>
+            ) : null}
+            <Button
+              variant="primary"
+              size="md"
+              className="w-full"
+              onClick={() => window.print()}
+            >
+              <Printer className="h-4 w-4" aria-hidden="true" />
+              <span>Print dossier</span>
+            </Button>
+            {pdfError ? (
+              <div className="rounded-lg border border-[#C81E4B]/30 bg-[#FEF2F2] p-2.5 text-xs text-[#991B1B]">
+                {pdfError}
+              </div>
+            ) : null}
+          </div>
         </aside>
 
         {/* Print-Pure Solid Black-on-White Paper Document */}
@@ -366,6 +435,124 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
                 </p>
               )}
             </motion.section>
+
+            {latestSimulationScenario ? (
+              <motion.section
+                initial={prefersReduced ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, ease: MOTION_EASE }}
+                className="border-t-2 border-black pt-6 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-xl font-semibold text-black">
+                    Simulation Laboratory Dossier ({latestSimulationScenario.scenario_id})
+                  </h2>
+                  <span className="border border-black px-2 py-0.5 text-xs font-semibold uppercase">
+                    {latestSimulationScenario.mode === 'hypothetical_collision'
+                      ? 'Mode B: Hypothetical Impact'
+                      : 'Mode A: Genuine Close Approach'}
+                  </span>
+                </div>
+
+                <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 border border-black p-4 text-sm">
+                  <div>
+                    <dt className="text-black/70">Objects</dt>
+                    <dd className="font-semibold text-black">
+                      {latestSimulationScenario.primary_object.object_name} vs{' '}
+                      {latestSimulationScenario.secondary_object.object_name}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-black/70">Original Miss</dt>
+                    <dd className="font-semibold tabular-nums text-black">
+                      {latestSimulationScenario.source.original_miss_distance_km.toFixed(6)} km
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-black/70">Relative Speed (GCRS)</dt>
+                    <dd className="font-semibold tabular-nums text-black">
+                      {latestSimulationScenario.source.original_relative_velocity_km_s.toFixed(4)} km/s
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-black/70">Risk / Confidence</dt>
+                    <dd className="font-semibold text-black">
+                      {latestSimulationScenario.source.original_risk_classification ?? 'Unclassified'} (
+                      {latestSimulationScenario.source.scientific_confidence ?? 'N/A'})
+                    </dd>
+                  </div>
+                </dl>
+
+                {latestSimulationScenario.mode === 'hypothetical_collision' &&
+                latestSimulationScenario.hypothetical_assumption ? (
+                  <div className="border border-black bg-amber-50/40 p-4 text-sm space-y-1">
+                    <div className="font-semibold text-black">
+                      Counterfactual Hypothetical Collision Assumption
+                    </div>
+                    <p className="text-black">
+                      Simulated miss distance: 0.000 km at TCA via raised-cosine displacement (
+                      {latestSimulationScenario.hypothetical_assumption.applied_displacement_magnitude_km.toFixed(4)} km).
+                      Representative debris (seed {latestSimulationScenario.step9_impact.deterministic_seed}) is
+                      illustrative only and not a calibrated breakup forecast.
+                    </p>
+                  </div>
+                ) : null}
+
+                {latestSimulationAvoidance ? (
+                  <div className="border border-black p-4 space-y-3 text-sm">
+                    <div className="font-semibold text-black">
+                      Before-and-After Avoidance Comparison ({latestSimulationAvoidance.target_object_name})
+                    </div>
+                    <div className="grid grid-cols-3 gap-3 tabular-nums">
+                      <div>
+                        Original Miss: {latestSimulationAvoidance.original_miss_distance_km.toFixed(6)} km
+                      </div>
+                      <div>
+                        Adjusted Miss: {latestSimulationAvoidance.adjusted_miss_distance_km.toFixed(6)} km
+                      </div>
+                      <div>
+                        Change: {latestSimulationAvoidance.miss_distance_change_km >= 0 ? '+' : ''}
+                        {latestSimulationAvoidance.miss_distance_change_km.toFixed(6)} km
+                      </div>
+                    </div>
+                    {(() => {
+                      const maxVal = Math.max(
+                        latestSimulationAvoidance.original_miss_distance_km,
+                        latestSimulationAvoidance.adjusted_miss_distance_km,
+                        0.001,
+                      );
+                      const origW = (latestSimulationAvoidance.original_miss_distance_km / maxVal) * 260;
+                      const adjW = (latestSimulationAvoidance.adjusted_miss_distance_km / maxVal) * 260;
+                      return (
+                        <svg viewBox="0 0 360 64" className="h-16 w-full max-w-md" role="img" aria-label="Before and after separation comparison chart">
+                          <text x="0" y="18" fontSize="10" fill="#000">Original</text>
+                          <rect x="65" y="8" width={origW} height="14" fill="#64748B" />
+                          <text x="0" y="46" fontSize="10" fill="#000">Adjusted</text>
+                          <rect x="65" y="36" width={adjW} height="14" fill="#059669" />
+                        </svg>
+                      );
+                    })()}
+                    <div className="text-xs text-black/80">
+                      Secondary screening: {latestSimulationAvoidance.secondary_screening_status}.{' '}
+                      {latestSimulationAvoidance.secondary_screening_note}
+                    </div>
+                  </div>
+                ) : null}
+
+                {matchingAiResponse ? (
+                  <div className="border border-black p-4 space-y-2 text-sm">
+                    <div className="font-semibold text-black">
+                      Flight Director Assessment ({matchingAiResponse.outcome_status})
+                    </div>
+                    <p className="whitespace-pre-wrap text-black">{matchingAiResponse.direct_answer}</p>
+                  </div>
+                ) : (
+                  <div className="border border-black/40 p-3 text-xs text-black/80">
+                    Deterministic numerical dossier exported without LLM narrative.
+                  </div>
+                )}
+              </motion.section>
+            ) : null}
           </article>
         </div>
       </div>

@@ -1,0 +1,162 @@
+{
+  "demo_id": "archived_starlink_2105_2654_2026_12_08",
+  "label": "Archived prediction \u2014 December 2026 orbital snapshot",
+  "description": "Genuine archived conjunction between STARLINK-2105 (NORAD 47385) and STARLINK-2654 (NORAD 48454) from the December 2026 CelesTrak orbital snapshot.",
+  "source_dataset_id": "d5a2416fade8d181",
+  "reference_time_utc": "2026-12-08T18:42:59Z",
+  "screening_parameters": {
+    "mode": "all_pairs",
+    "threshold_km": 15.0,
+    "duration_hours": 24.0,
+    "step_seconds": 120.0
+  },
+  "expected_event": {
+    "event_id": "ce751ce2b5ae2a3d",
+    "dataset_id": "d5a2416fade8d181",
+    "tca_utc": "2026-12-09T03:32:12.712230Z",
+    "minimum_separation_km": 0.4246158163148828,
+    "relative_speed_km_s": 11.608257651955167,
+    "relative_position_gcrs_km": {
+      "x_km": -0.20838857329727034,
+      "y_km": 0.35727590319561386,
+      "z_km": -0.09605583261645734
+    },
+    "relative_velocity_gcrs_km_s": {
+      "vx_km_s": -4.616110017460802,
+      "vy_km_s": 0.3470979521386406,
+      "vz_km_s": 10.645313383479834,
+      "speed_km_s": 11.608257651955167
+    },
+    "time_until_tca_seconds": 31753.71223,
+    "has_passed": false,
+    "refinement_status": "converged",
+    "achieved_tolerance_seconds": 0.00339827890337574,
+    "is_boundary_constrained": false,
+    "object_a": {
+      "object_name": "STARLINK-2105",
+      "norad_cat_id": 47385,
+      "category": "starlink",
+      "orbital_epoch_utc": "2026-12-08T00:39:48.883104Z",
+      "retrieved_at_utc": "2026-12-08T18:42:49.804202Z",
+      "position_gcrs_km": {
+        "x_km": 6202.686145093072,
+        "y_km": -462.8228811265157,
+        "z_km": 2693.4991311734216
+      },
+      "velocity_gcrs_km_s": {
+        "vx_km_s": 2.6813400853400844,
+        "vy_km_s": 4.830426973377587,
+        "vz_km_s": -5.323904367920341,
+        "speed_km_s": 7.672455090591708
+      },
+      "orbital_element_age_at_tca_seconds": 96743.829126,
+      "freshness": "fresh",
+      "data_source_status": "persisted"
+    },
+    "object_b": {
+      "object_name": "STARLINK-2654",
+      "norad_cat_id": 48454,
+      "category": "starlink",
+      "orbital_epoch_utc": "2026-12-08T01:10:47.743680Z",
+      "retrieved_at_utc": "2026-12-08T18:42:49.804202Z",
+      "position_gcrs_km": {
+        "x_km": 6202.477756519775,
+        "y_km": -462.4656052233201,
+        "z_km": 2693.403075340805
+      },
+      "velocity_gcrs_km_s": {
+        "vx_km_s": -1.9347699321207172,
+        "vy_km_s": 5.177524925516227,
+        "vz_km_s": 5.321409015559494,
+        "speed_km_s": 7.6725154255601264
+      },
+      "orbital_element_age_at_tca_seconds": 94884.96855,
+      "freshness": "fresh",
+      "data_source_status": "persisted"
+    },
+    "warnings": []
+  },
+  "expected_risk": {
+    "risk_score": 76.7865,
+    "classification": null,
+    "confidence": null
+  },
+  "records": [
+    {
+      "object_name": "STARLINK-2105",
+      "norad_cat_id": 47385,
+      "object_id": "2021-005AN",
+      "category": "starlink",
+      "epoch": "2026-12-08T00:39:48.883104",
+      "inclination": 53.1574,
+      "eccentricity": 0.00013513,
+      "ra_of_asc_node": 200.559,
+      "arg_of_pericenter": 125.3785,
+      "mean_anomaly": 234.7352,
+      "mean_motion": 15.54458683,
+      "bstar": 0.00074259029,
+      "retrieved_at": "2026-12-08T18:42:49.804202Z",
+      "source_provider": "celestrak",
+      "source_category": "GROUP_starlink",
+      "freshness": "fresh",
+      "skyfield_valid": true,
+      "raw_omm": {
+        "OBJECT_NAME": "STARLINK-2105",
+        "OBJECT_ID": "2021-005AN",
+        "EPOCH": "2026-12-08T00:39:48.883104",
+        "MEAN_MOTION": "15.54458683",
+        "ECCENTRICITY": ".00013513",
+        "INCLINATION": "53.1574",
+        "RA_OF_ASC_NODE": "200.5590",
+        "ARG_OF_PERICENTER": "125.3785",
+        "MEAN_ANOMALY": "234.7352",
+        "EPHEMERIS_TYPE": "0",
+        "CLASSIFICATION_TYPE": "U",
+        "NORAD_CAT_ID": "47385",
+        "ELEMENT_SET_NO": "999",
+        "REV_AT_EPOCH": "32532",
+        "BSTAR": ".74259029E-3",
+        "MEAN_MOTION_DOT": ".49516E-3",
+        "MEAN_MOTION_DDOT": "0"
+      }
+    },
+    {
+      "object_name": "STARLINK-2654",
+      "norad_cat_id": 48454,
+      "object_id": "2021-040AC",
+      "category": "starlink",
+      "epoch": "2026-12-08T01:10:47.743680",
+      "inclination": 53.1579,
+      "eccentricity": 0.00019537,
+      "ra_of_asc_node": 342.2822,
+      "arg_of_pericenter": 84.3042,
+      "mean_anomaly": 275.8192,
+      "mean_motion": 15.54629328,
+      "bstar": 0.00053245478,
+      "retrieved_at": "2026-12-08T18:42:49.804202Z",
+      "source_provider": "celestrak",
+      "source_category": "GROUP_starlink",
+      "freshness": "fresh",
+      "skyfield_valid": true,
+      "raw_omm": {
+        "OBJECT_NAME": "STARLINK-2654",
+        "OBJECT_ID": "2021-040AC",
+        "EPOCH": "2026-12-08T01:10:47.743680",
+        "MEAN_MOTION": "15.54629328",
+        "ECCENTRICITY": ".00019537",
+        "INCLINATION": "53.1579",
+        "RA_OF_ASC_NODE": "342.2822",
+        "ARG_OF_PERICENTER": "84.3042",
+        "MEAN_ANOMALY": "275.8192",
+        "EPHEMERIS_TYPE": "0",
+        "CLASSIFICATION_TYPE": "U",
+        "NORAD_CAT_ID": "48454",
+        "ELEMENT_SET_NO": "999",
+        "REV_AT_EPOCH": "30862",
+        "BSTAR": ".53245478E-3",
+        "MEAN_MOTION_DOT": ".35529E-3",
+        "MEAN_MOTION_DDOT": "0"
+      }
+    }
+  ]
+}

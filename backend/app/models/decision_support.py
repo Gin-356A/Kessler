@@ -18,6 +18,7 @@ from app.models.knowledge_base_retrieval import CitationRecord, EvidenceSufficie
 from app.models.llm import AIErrorInfo, ClaimBasis, InferenceTimings, TokenUsage
 from app.models.maneuver import ManeuverCapabilityStatus
 from app.models.risk import DataConfidenceLevel, RiskLevel
+from app.models.simulation import SimulationEvidenceSnapshot
 
 
 def _check_finite(v: Optional[float]) -> Optional[float]:
@@ -227,6 +228,10 @@ class DecisionSupportRequest(BaseModel):
     allow_llm_routing: bool = False
     allow_historical_snapshot: bool = False
     total_deadline_seconds: Optional[float] = Field(None, gt=0.0, le=600.0)
+    simulation_scenario_id: Optional[str] = Field(None, min_length=1, max_length=128)
+    simulation_session_id: Optional[str] = Field(None, min_length=1, max_length=128)
+    expected_simulation_version: Optional[str] = Field(None, min_length=1, max_length=64)
+    expected_avoidance_version: Optional[str] = Field(None, min_length=1, max_length=64)
 
     @field_validator("total_deadline_seconds")
     @classmethod
@@ -249,6 +254,7 @@ class DecisionSupportResponse(BaseModel):
     authoritative_facts: Tuple[TrustedFact, ...] = ()
     ai_interpretation: Optional[GroundedModelPayload] = None
     risk_summary: Optional[RiskDecisionSummary] = None
+    simulation_evidence: Optional[SimulationEvidenceSnapshot] = None
     candidate_comparison: Optional[ManeuverComparisonSummary] = None
     modeled_constraint_outcome: Optional[ModeledConstraintOutcome] = None
     selected_evidence: Tuple[GroundedEvidenceRecord, ...] = ()

@@ -410,3 +410,211 @@ export function retrieveKnowledgeEvidence(
     timeoutMs: 25000,
   });
 }
+
+// ---------------------------------------------------------------------------
+// Collision Simulation Laboratory (Step 7)
+// ---------------------------------------------------------------------------
+
+export function fetchSimulationCapabilities(
+  signal?: AbortSignal,
+): Promise<import('@/types/api').SimulationCapabilitiesResponse> {
+  return apiFetchJson<import('@/types/api').SimulationCapabilitiesResponse>('/api/simulations/capabilities', {
+    signal,
+    timeoutMs: 10000,
+  });
+}
+
+export function createSimulationFromConjunction(
+  request: import('@/types/api').SimulationFromConjunctionRequest,
+  signal?: AbortSignal,
+): Promise<import('@/types/api').SimulationScenarioMetadata> {
+  return apiFetchJson<import('@/types/api').SimulationScenarioMetadata>('/api/simulations/from-conjunction', {
+    method: 'POST',
+    body: request,
+    headers: {
+      'X-Kessler-Session-Id': getCollisionClientSessionId(),
+    },
+    signal,
+    timeoutMs: 30000,
+  });
+}
+
+export function createArchivedDemoSimulation(
+  request: import('@/types/api').SimulationArchivedDemoRequest,
+  signal?: AbortSignal,
+): Promise<import('@/types/api').SimulationScenarioMetadata> {
+  return apiFetchJson<import('@/types/api').SimulationScenarioMetadata>('/api/simulations/archived-demo', {
+    method: 'POST',
+    body: request,
+    headers: {
+      'X-Kessler-Session-Id': getCollisionClientSessionId(),
+    },
+    signal,
+    timeoutMs: 30000,
+  });
+}
+
+export function fetchSimulationScenario(
+  scenarioId: string,
+  signal?: AbortSignal,
+): Promise<import('@/types/api').SimulationScenarioMetadata> {
+  return apiFetchJson<import('@/types/api').SimulationScenarioMetadata>(
+    `/api/simulations/${encodeURIComponent(scenarioId)}`,
+    {
+      headers: {
+        'X-Kessler-Session-Id': getCollisionClientSessionId(),
+      },
+      signal,
+      timeoutMs: 15000,
+    },
+  );
+}
+
+export function fetchSimulationTrajectory(
+  scenarioId: string,
+  frame: import('@/types/api').SimulationFrame = 'encounter_local',
+  signal?: AbortSignal,
+): Promise<import('@/types/api').SimulationTrajectoryResponse> {
+  return apiFetchJson<import('@/types/api').SimulationTrajectoryResponse>(
+    `/api/simulations/${encodeURIComponent(scenarioId)}/trajectory?frame=${encodeURIComponent(frame)}`,
+    {
+      headers: {
+        'X-Kessler-Session-Id': getCollisionClientSessionId(),
+      },
+      signal,
+      timeoutMs: 30000,
+    },
+  );
+}
+
+export function deleteSimulationScenario(
+  scenarioId: string,
+  signal?: AbortSignal,
+): Promise<{ scenario_id: string; deleted: boolean }> {
+  return apiFetchJson<{ scenario_id: string; deleted: boolean }>(
+    `/api/simulations/${encodeURIComponent(scenarioId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        'X-Kessler-Session-Id': getCollisionClientSessionId(),
+      },
+      signal,
+      timeoutMs: 10000,
+    },
+  );
+}
+
+export function computeSimulationAvoidance(
+  scenarioId: string,
+  request: import('@/types/api').SimulationAvoidanceRequest,
+  signal?: AbortSignal,
+): Promise<import('@/types/api').SimulationAvoidanceResponse> {
+  return apiFetchJson<import('@/types/api').SimulationAvoidanceResponse>(
+    `/api/simulations/${encodeURIComponent(scenarioId)}/avoidance`,
+    {
+      method: 'POST',
+      body: request,
+      headers: {
+        'X-Kessler-Session-Id': getCollisionClientSessionId(),
+      },
+      signal,
+      timeoutMs: 30000,
+    },
+  );
+}
+
+export function clearSimulationAvoidance(
+  scenarioId: string,
+  signal?: AbortSignal,
+): Promise<{ scenario_id: string; deleted: boolean }> {
+  return apiFetchJson<{ scenario_id: string; deleted: boolean }>(
+    `/api/simulations/${encodeURIComponent(scenarioId)}/avoidance`,
+    {
+      method: 'DELETE',
+      headers: {
+        'X-Kessler-Session-Id': getCollisionClientSessionId(),
+      },
+      signal,
+      timeoutMs: 10000,
+    },
+  );
+}
+
+export function fetchSimulationContextSnapshot(
+  scenarioId: string,
+  expectedScenarioVersion?: string | null,
+  expectedAvoidanceVersion?: string | null,
+  signal?: AbortSignal,
+): Promise<import('@/types/api').SimulationEvidenceSnapshot> {
+  const qs = new URLSearchParams();
+  if (expectedScenarioVersion) qs.set('expected_scenario_version', expectedScenarioVersion);
+  if (expectedAvoidanceVersion) qs.set('expected_avoidance_version', expectedAvoidanceVersion);
+  const query = qs.toString();
+  return apiFetchJson<import('@/types/api').SimulationEvidenceSnapshot>(
+    `/api/simulations/${encodeURIComponent(scenarioId)}/context${query ? `?${query}` : ''}`,
+    {
+      headers: {
+        'X-Kessler-Session-Id': getCollisionClientSessionId(),
+      },
+      signal,
+      timeoutMs: 15000,
+    },
+  );
+}
+
+export function fetchSimulationReport(
+  scenarioId: string,
+  aiInterpretation?: string | null,
+  aiEvidenceVersion?: string | null,
+  signal?: AbortSignal,
+): Promise<import('@/types/api').SimulationReportResponse> {
+  const qs = new URLSearchParams();
+  if (aiInterpretation) qs.set('ai_interpretation', aiInterpretation);
+  if (aiEvidenceVersion) qs.set('ai_evidence_version', aiEvidenceVersion);
+  const query = qs.toString();
+  return apiFetchJson<import('@/types/api').SimulationReportResponse>(
+    `/api/simulations/${encodeURIComponent(scenarioId)}/report${query ? `?${query}` : ''}`,
+    {
+      headers: {
+        'X-Kessler-Session-Id': getCollisionClientSessionId(),
+      },
+      signal,
+      timeoutMs: 20000,
+    },
+  );
+}
+
+export async function downloadSimulationReportPdf(
+  scenarioId: string,
+  aiInterpretation?: string | null,
+  aiEvidenceVersion?: string | null,
+  signal?: AbortSignal,
+): Promise<{ blob: Blob; filename: string }> {
+  const qs = new URLSearchParams();
+  if (aiInterpretation) qs.set('ai_interpretation', aiInterpretation);
+  if (aiEvidenceVersion) qs.set('ai_evidence_version', aiEvidenceVersion);
+  const query = qs.toString();
+  const res = await fetch(
+    `${frontendEnv.apiBaseUrl}/api/simulations/${encodeURIComponent(scenarioId)}/report.pdf${query ? `?${query}` : ''}`,
+    {
+      method: 'GET',
+      headers: {
+        'X-Kessler-Session-Id': getCollisionClientSessionId(),
+      },
+      signal,
+    },
+  );
+  if (!res.ok) {
+    let msg = `PDF export failed (HTTP ${res.status}).`;
+    try {
+      const data = (await res.json()) as { detail?: string };
+      if (data?.detail) msg = data.detail;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const safeId = scenarioId.replace(/[^A-Za-z0-9_-]/g, '_');
+  return { blob, filename: `kessler-simulation-${safeId}.pdf` };
+}

@@ -20,6 +20,7 @@ import {
   createAiSession,
   deleteAiSession,
   getAiSession,
+  getCollisionClientSessionId,
   resetAiSession,
   retrieveKnowledgeEvidence,
   sendAiChat,
@@ -47,6 +48,12 @@ const QUICK_PROMPTS = [
   'Summarize the current orbital state and data freshness for the selected satellite.',
   'Explain the predicted close-approach geometry and risk classification for the active conjunction.',
   'What are NASA conjunction assessment best practices and limitations for TLE/OMM data?',
+];
+
+const SIMULATION_QUICK_PROMPTS = [
+  'Explain this encounter and why it is classified at this risk level.',
+  'Analyze the avoidance maneuver and compare before and after miss distance.',
+  'What are the scientific limitations and missing operational data in this simulation?',
 ];
 
 export function FlightDirectorView({
@@ -84,6 +91,11 @@ export function FlightDirectorView({
     trackSelected,
     setTrackSelected,
     latestScreening,
+    latestSimulationScenario,
+    latestSimulationAvoidance,
+    simulationAiContext,
+    setSimulationAiContext,
+    setLatestSimulationAiResponse,
   } = useMissionControl();
 
   const prefersReduced = useReducedMotion();
@@ -138,6 +150,7 @@ export function FlightDirectorView({
     try {
       let session = await ensureSession();
       setProgressStage('computing');
+      const activeSimId = simulationAiContext?.scenarioId ?? latestSimulationScenario?.scenario_id ?? null;
       const buildReq = (sessId: string, ver: number) => ({
         user_query: q,
         session_id: sessId,
@@ -148,6 +161,18 @@ export function FlightDirectorView({
           : {}),
         ...(bindManeuver && maneuverLink.resultId ? { explicit_maneuver_result_ids: [maneuverLink.resultId] } : {}),
         ...(datasetIdentity ? { explicit_dataset_id: datasetIdentity } : {}),
+        ...(activeSimId
+          ? {
+              simulation_scenario_id: activeSimId,
+              simulation_session_id: getCollisionClientSessionId(),
+              ...(simulationAiContext?.scenarioVersion
+                ? { expected_simulation_version: simulationAiContext.scenarioVersion }
+                : {}),
+              ...(simulationAiContext?.avoidanceVersion
+                ? { expected_avoidance_version: simulationAiContext.avoidanceVersion }
+                : {}),
+            }
+          : {}),
         include_rag_evidence: includeRag,
         allow_llm_interpretation: allowLlm,
         allow_historical_snapshot: true,
@@ -176,6 +201,9 @@ export function FlightDirectorView({
         sessionId: resp.session_id,
         contextVersion: resp.context_version,
       });
+      if (resp.simulation_evidence) {
+        setLatestSimulationAiResponse(resp);
+      }
       setFlightDirectorTurns((prev) => [
         ...prev,
         {
@@ -609,6 +637,42 @@ export function FlightDirectorView({
 
           {/* Right Centered Briefing Studio */}
           <div className="glass-panel rounded-2xl flex flex-col justify-between min-h-[560px] overflow-hidden">
+            {latestSimulationScenario && simulationAiContext ? (
+              <div className="border-b border-[#0B1220]/12 bg-[#F8FAFC]/90 px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={latestSimulationScenario.mode === 'hypothetical_collision' ? 'amber' : 'emerald'}>
+                    {latestSimulationScenario.mode === 'hypothetical_collision'
+                      ? 'Mode B: Hypothetical Impact'
+                      : 'Mode A: Genuine Close Approach'}
+                  </Badge>
+                  <span className="font-semibold text-[#0B1220]">
+                    {latestSimulationScenario.primary_object.object_name} vs {latestSimulationScenario.secondary_object.object_name}
+                  </span>
+                  <span className="text-[#475569]">
+                    Miss: {(latestSimulationScenario.source.original_miss_distance_km * 1000).toFixed(1)} m ·{' '}
+                    {latestSimulationScenario.source.original_risk_classification ?? 'Unclassified'} ({latestSimulationScenario.source.scientific_confidence ?? 'N/A'}) ·{' '}
+                    {latestSimulationScenario.source.source_type === 'archived_demo' ? 'Archived Demo' : 'Live Screening'}
+                  </span>
+                  {latestSimulationAvoidance ? (
+                    <Badge tone={simulationAiContext.avoidanceStale ? 'amber' : 'neutral'}>
+                      {simulationAiContext.avoidanceStale
+                        ? 'Avoidance stale — recalculate in Simulation Lab'
+                        : `Avoidance: ${latestSimulationAvoidance.adjusted_miss_distance_km.toFixed(3)} km`}
+                    </Badge>
+                  ) : null}
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setSimulationAiContext(null);
+                    setLatestSimulationAiResponse(null);
+                  }}
+                >
+                  Clear simulation context
+                </Button>
+              </div>
+            ) : null}
             <div className="flex-1 divide-y divide-[#0B1220]/12 mx-auto w-full max-w-4xl" role="log" aria-label="Flight Director conversation">
               {flightDirectorTurns.length === 0 ? (
                 <div className="flex h-full min-h-[420px] flex-col items-center justify-center px-6 md:px-10 py-12 space-y-8">
@@ -623,8 +687,11 @@ export function FlightDirectorView({
                   </div>
 
                   <div className="grid w-full max-w-2xl grid-cols-1 md:grid-cols-3 gap-3.5">
-                    {QUICK_PROMPTS.map((prompt, idx) => {
-                      const labels = ['Orbital state', 'Conjunction risk', 'NASA standards'];
+                    {(latestSimulationScenario && simulationAiContext ? SIMULATION_QUICK_PROMPTS : QUICK_PROMPTS).map((prompt, idx) => {
+                      const labels =
+                        latestSimulationScenario && simulationAiContext
+                          ? ['Explain encounter', 'Analyze avoidance', 'Simulation limits']
+                          : ['Orbital state', 'Conjunction risk', 'NASA standards'];
                       return (
                         <button
                           key={prompt}

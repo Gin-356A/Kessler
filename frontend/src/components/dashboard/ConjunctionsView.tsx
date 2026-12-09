@@ -220,6 +220,7 @@ export function ConjunctionsView({
     setDatasetIdentity,
     conjunctionContext,
     setConjunctionContext,
+    setSimulationSourceContext,
   } = useMissionControl();
 
   const [mode, setMode] = useState<ScreeningMode>('satellites_vs_debris');
@@ -236,6 +237,7 @@ export function ConjunctionsView({
   const [activeJob, setActiveJob] = useState<CollisionJobStatusResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [failedResultJobId, setFailedResultJobId] = useState<string | null>(null);
+  const [lastCompletedJobId, setLastCompletedJobId] = useState<string | null>(null);
   const [riskWarningMsg, setRiskWarningMsg] = useState<string | null>(null);
   const [failedRiskIds, setFailedRiskIds] = useState<string[]>([]);
   const [riskProgress, setRiskProgress] = useState<{ completed: number; total: number } | null>(null);
@@ -453,6 +455,7 @@ export function ConjunctionsView({
         const resultRes = await fetchCollisionJobResult(jobId, resultController.signal);
         if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
         setActiveJob(null);
+        setLastCompletedJobId(jobId);
         await applyCompletedScreening(resultRes, runId);
       } catch (err) {
         if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
@@ -1401,6 +1404,36 @@ export function ConjunctionsView({
                     </Button>
                     <Button
                       size="sm"
+                      variant="default"
+                      onClick={() => {
+                        bindEvent(inspectedEvent);
+                        const primaryObj =
+                          inspectedEvent.object_a.category !== 'debris'
+                            ? inspectedEvent.object_a
+                            : inspectedEvent.object_b;
+                        const secondaryObj =
+                          primaryObj === inspectedEvent.object_a
+                            ? inspectedEvent.object_b
+                            : inspectedEvent.object_a;
+                        setSimulationSourceContext({
+                          eventId: inspectedEvent.event_id,
+                          datasetId: inspectedEvent.dataset_id ?? null,
+                          jobId: lastCompletedJobId,
+                          primaryNoradId: primaryObj.norad_cat_id,
+                          primaryName: primaryObj.object_name,
+                          secondaryNoradId: secondaryObj.norad_cat_id,
+                          secondaryName: secondaryObj.object_name,
+                          tcaUtc: inspectedEvent.tca_utc,
+                          minimumSeparationKm: inspectedEvent.minimum_separation_km,
+                        });
+                        setActiveTab('simulation-lab');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                    >
+                      Simulate Encounter
+                    </Button>
+                    <Button
+                      size="sm"
                       variant="ghost"
                       onClick={() => {
                         bindEvent(inspectedEvent);
@@ -1792,27 +1825,58 @@ export function ConjunctionsView({
                                   </div>
                                 </div>
 
-                                {isManeuverableEvent(ev) ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <Button
                                     size="sm"
-                                    variant="ghost"
+                                    variant="default"
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       bindEvent(ev);
-                                      setActiveTab('maneuvers');
+                                      const primaryObj =
+                                        ev.object_a.category !== 'debris'
+                                          ? ev.object_a
+                                          : ev.object_b;
+                                      const secondaryObj =
+                                        primaryObj === ev.object_a ? ev.object_b : ev.object_a;
+                                      setSimulationSourceContext({
+                                        eventId: ev.event_id,
+                                        datasetId: ev.dataset_id ?? null,
+                                        jobId: lastCompletedJobId,
+                                        primaryNoradId: primaryObj.norad_cat_id,
+                                        primaryName: primaryObj.object_name,
+                                        secondaryNoradId: secondaryObj.norad_cat_id,
+                                        secondaryName: secondaryObj.object_name,
+                                        tcaUtc: ev.tca_utc,
+                                        minimumSeparationKm: ev.minimum_separation_km,
+                                      });
+                                      setActiveTab('simulation-lab');
                                       window.scrollTo({ top: 0, behavior: 'smooth' });
                                     }}
                                   >
-                                    Plan maneuver
+                                    Simulate Encounter
                                   </Button>
-                                ) : (
-                                  <span
-                                    className="inline-block px-2 py-2 text-sm text-[#3B4558]"
-                                    title="Debris-on-debris pairs cannot perform thruster avoidance burns"
-                                  >
-                                    Passive pair
-                                  </span>
-                                )}
+                                  {isManeuverableEvent(ev) ? (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        bindEvent(ev);
+                                        setActiveTab('maneuvers');
+                                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                                      }}
+                                    >
+                                      Plan maneuver
+                                    </Button>
+                                  ) : (
+                                    <span
+                                      className="inline-block px-2 py-2 text-sm text-[#3B4558]"
+                                      title="Debris-on-debris pairs cannot perform thruster avoidance burns"
+                                    >
+                                      Passive pair
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             </td>
                           </tr>

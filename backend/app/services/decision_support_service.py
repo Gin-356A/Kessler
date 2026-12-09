@@ -507,6 +507,17 @@ async def handle_decision_support(
     req_id = uuid.uuid4().hex[:16]
     stage_timings: Dict[str, float] = {}
 
+    if request.simulation_scenario_id:
+        from app.services import simulation_ai_service
+
+        return await simulation_ai_service.handle_simulation_decision_support(
+            request,
+            settings_override=settings_override,
+            adapter_override=adapter_override,
+            client_override=client_override,
+            retrieval_fn=retrieval_fn,
+        )
+
     try:
         session_state, _ = session_context_service.create_or_load_session(
             session_id=request.session_id,

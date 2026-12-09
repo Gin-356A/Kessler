@@ -65,6 +65,7 @@ const PRIMARY_NAV_ITEMS: NavItemDef[] = [
 ];
 
 const MORE_NAV_ITEMS: NavItemDef[] = [
+  { id: 'simulation-lab', label: 'Simulation Lab', icon: Activity },
   { id: 'analytics', label: 'Analytics', icon: BarChart3 },
   { id: 'reports', label: 'Reports', icon: FileText },
 ];

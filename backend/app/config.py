@@ -129,6 +129,12 @@ def validate_config() -> None:
         raise ValueError("CATALOG_SELECTION_STRATEGY must be 'legacy' or 'deterministic_nested'")
     if not CELESTRAK_DEBRIS_GROUPS:
         raise ValueError("CELESTRAK_DEBRIS_GROUPS must contain at least one group")
+    if SIMULATION_MIN_STEP_SECONDS > SIMULATION_DEFAULT_STEP_SECONDS or SIMULATION_DEFAULT_STEP_SECONDS > SIMULATION_MAX_STEP_SECONDS:
+        raise ValueError("SIMULATION_DEFAULT_STEP_SECONDS must lie within [SIMULATION_MIN_STEP_SECONDS, SIMULATION_MAX_STEP_SECONDS]")
+    if SIMULATION_DEFAULT_WINDOW_BEFORE_SECONDS > SIMULATION_MAX_HALF_WINDOW_SECONDS or SIMULATION_DEFAULT_WINDOW_AFTER_SECONDS > SIMULATION_MAX_HALF_WINDOW_SECONDS:
+        raise ValueError("Default simulation half-windows cannot exceed SIMULATION_MAX_HALF_WINDOW_SECONDS")
+    if SIMULATION_MAX_SAMPLES_PER_SCENARIO < 10:
+        raise ValueError("SIMULATION_MAX_SAMPLES_PER_SCENARIO must be at least 10")
 
 # ---------------------------------------------------------------------------
 # CelesTrak API
@@ -678,6 +684,45 @@ KESSLER_CORS_ORIGINS: list[str] = _parse_cors_origins(
 )
 KESSLER_MAX_REQUEST_BODY_BYTES: int = _parse_int_env(
     "KESSLER_MAX_REQUEST_BODY_BYTES", "1048576", minimum=4096
+)
+
+# ---------------------------------------------------------------------------
+# Collision Simulation Laboratory (Step 7)
+# ---------------------------------------------------------------------------
+
+SIMULATION_DEFAULT_WINDOW_BEFORE_SECONDS: float = _parse_float_env(
+    "SIMULATION_DEFAULT_WINDOW_BEFORE_SECONDS", "120.0", minimum=1.0
+)
+SIMULATION_DEFAULT_WINDOW_AFTER_SECONDS: float = _parse_float_env(
+    "SIMULATION_DEFAULT_WINDOW_AFTER_SECONDS", "120.0", minimum=1.0
+)
+SIMULATION_DEFAULT_STEP_SECONDS: float = _parse_float_env(
+    "SIMULATION_DEFAULT_STEP_SECONDS", "1.0", minimum=0.1
+)
+SIMULATION_MAX_HALF_WINDOW_SECONDS: float = _parse_float_env(
+    "SIMULATION_MAX_HALF_WINDOW_SECONDS", "600.0", minimum=10.0
+)
+SIMULATION_MIN_STEP_SECONDS: float = _parse_float_env(
+    "SIMULATION_MIN_STEP_SECONDS", "0.25", minimum=0.05
+)
+SIMULATION_MAX_STEP_SECONDS: float = _parse_float_env(
+    "SIMULATION_MAX_STEP_SECONDS", "60.0", minimum=1.0
+)
+SIMULATION_MAX_SAMPLES_PER_SCENARIO: int = _parse_int_env(
+    "SIMULATION_MAX_SAMPLES_PER_SCENARIO", "2500", minimum=10
+)
+SIMULATION_MAX_SCENARIOS: int = _parse_int_env(
+    "SIMULATION_MAX_SCENARIOS", "32", minimum=1
+)
+SIMULATION_SCENARIO_TTL_SECONDS: int = _parse_int_env(
+    "SIMULATION_SCENARIO_TTL_SECONDS", "1800", minimum=30
+)
+SIMULATION_MAX_CONCURRENT_GENERATIONS: int = _parse_int_env(
+    "SIMULATION_MAX_CONCURRENT_GENERATIONS", "2", minimum=1
+)
+SIMULATION_ARCHIVED_DEMO_PATH: str = os.getenv(
+    "SIMULATION_ARCHIVED_DEMO_PATH",
+    os.path.join(os.path.dirname(__file__), "data", "archived_demo_encounter.json"),
 )
 
 validate_config()

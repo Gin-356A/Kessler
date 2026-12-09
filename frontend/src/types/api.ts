@@ -877,6 +877,10 @@ export interface DecisionSupportRequest {
   include_rag_evidence?: boolean;
   allow_llm_interpretation?: boolean;
   allow_historical_snapshot?: boolean;
+  simulation_scenario_id?: string | null;
+  simulation_session_id?: string | null;
+  expected_simulation_version?: string | null;
+  expected_avoidance_version?: string | null;
 }
 
 export interface DecisionSupportResponse {
@@ -890,6 +894,7 @@ export interface DecisionSupportResponse {
   direct_answer: string;
   authoritative_facts: TrustedFact[];
   ai_interpretation: GroundedModelPayload | null;
+  simulation_evidence?: SimulationEvidenceSnapshot | null;
   risk_summary: {
     risk_score: number | null;
     risk_classification: RiskLevel | null;
@@ -966,3 +971,332 @@ export interface KnowledgeRetrievalResponse {
   served_from_cache: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Collision Simulation Laboratory (Step 7)
+// ---------------------------------------------------------------------------
+
+export type SimulationMode = 'predicted_close_approach' | 'hypothetical_collision';
+export type SimulationSourceType = 'trusted_conjunction' | 'archived_demo';
+export type SimulationFrame = 'gcrs' | 'encounter_local' | 'itrf';
+export type SimulationObjectRole = 'primary' | 'secondary';
+export type SimulationScenarioStatus = 'ready' | 'partial' | 'expired';
+
+export interface PhysicalVsDisplayMetadata {
+  physical_radii_km: Record<string, number>;
+  display_scale_note: string;
+  symbolic_model_ids: Record<string, string>;
+  orientation_convention: string;
+}
+
+export interface EncounterLocalFrameBasis {
+  frame_name: string;
+  origin_description: string;
+  origin_gcrs_km: [number, number, number];
+  origin_velocity_gcrs_km_s: [number, number, number];
+  x_axis_gcrs: [number, number, number];
+  y_axis_gcrs: [number, number, number];
+  z_axis_gcrs: [number, number, number];
+  degenerate_fallback_used: boolean;
+  velocity_note: string;
+}
+
+export interface HypotheticalCollisionAssumption {
+  modified_object_role: SimulationObjectRole;
+  modified_norad_cat_id: number;
+  applied_displacement_km: [number, number, number];
+  applied_displacement_magnitude_km: number;
+  taper_function: string;
+  original_miss_distance_km: number;
+  hypothetical_miss_distance_km: number;
+  hypothetical_impact_time_utc: string;
+  limitations: string[];
+}
+
+export interface Step8PlaybackExtension {
+  tca_utc: string;
+  window_start_utc: string;
+  window_end_utc: string;
+  recommended_step_seconds: number;
+  tca_offset_seconds: number;
+}
+
+export interface Step9ImpactExtension {
+  impact_time_utc: string | null;
+  impact_location_gcrs_km: [number, number, number] | null;
+  pre_impact_primary_velocity_gcrs_km_s: [number, number, number] | null;
+  pre_impact_secondary_velocity_gcrs_km_s: [number, number, number] | null;
+  illustrative_mass_kg: Record<string, number>;
+  deterministic_seed: number;
+  fragmentation_model_id: string;
+}
+
+export interface Step10AvoidanceExtension {
+  maneuverable_roles: SimulationObjectRole[];
+  recommended_maneuver_role: SimulationObjectRole | null;
+  avoidance_trajectory_slot_available: boolean;
+}
+
+export interface SimulationSourceMetadata {
+  source_type: SimulationSourceType;
+  source_label: string;
+  event_id: string;
+  dataset_id: string | null;
+  job_id: string | null;
+  evaluation_reference_time_utc: string;
+  screening_completeness: string;
+  orbital_element_ages_days: Record<string, number | null>;
+  original_tca_utc: string;
+  original_miss_distance_km: number;
+  original_relative_velocity_km_s: number;
+  original_risk_score: number | null;
+  original_risk_classification: string | null;
+  scientific_confidence: string | null;
+}
+
+export interface SimulationObjectMetadata {
+  norad_cat_id: number;
+  object_name: string;
+  category: string;
+  role: SimulationObjectRole;
+  epoch: string | null;
+  orbital_element_age_days: number | null;
+  symbolic_model_id: string;
+}
+
+export interface SimulationScenarioMetadata {
+  scenario_id: string;
+  mode: SimulationMode;
+  status: SimulationScenarioStatus;
+  created_at_utc: string;
+  expires_at_utc: string;
+  window_before_seconds: number;
+  window_after_seconds: number;
+  step_seconds: number;
+  sample_count: number;
+  primary_object: SimulationObjectMetadata;
+  secondary_object: SimulationObjectMetadata;
+  source: SimulationSourceMetadata;
+  encounter_local_frame: EncounterLocalFrameBasis;
+  hypothetical_assumption: HypotheticalCollisionAssumption | null;
+  physical_vs_display: PhysicalVsDisplayMetadata;
+  step8_playback: Step8PlaybackExtension;
+  step9_impact: Step9ImpactExtension;
+  step10_avoidance: Step10AvoidanceExtension;
+  warnings: string[];
+  scientific_disclaimer: string;
+}
+
+export interface SimulationTrajectorySample {
+  t_utc: string;
+  t_rel_tca_seconds: number;
+  is_tca: boolean;
+  primary_gcrs_km: [number, number, number] | null;
+  primary_vel_gcrs_km_s: [number, number, number] | null;
+  secondary_gcrs_km: [number, number, number] | null;
+  secondary_vel_gcrs_km_s: [number, number, number] | null;
+  primary_local_km: [number, number, number] | null;
+  secondary_local_km: [number, number, number] | null;
+  primary_itrf_km: [number, number, number] | null;
+  secondary_itrf_km: [number, number, number] | null;
+  separation_km: number | null;
+  relative_speed_gcrs_km_s: number | null;
+  primary_orientation_quat: [number, number, number, number] | null;
+  secondary_orientation_quat: [number, number, number, number] | null;
+  valid: boolean;
+  invalid_reason: string | null;
+}
+
+export interface SimulationTrajectoryResponse {
+  scenario_id: string;
+  mode: SimulationMode;
+  frame: SimulationFrame;
+  window_start_utc: string;
+  window_end_utc: string;
+  tca_utc: string;
+  step_seconds: number;
+  sample_count: number;
+  valid_sample_count: number;
+  invalid_sample_count: number;
+  minimum_sampled_separation_km: number | null;
+  minimum_sampled_separation_t_rel_s: number | null;
+  samples: SimulationTrajectorySample[];
+  warnings: string[];
+}
+
+export interface SimulationCapabilitiesResponse {
+  max_half_window_seconds: number;
+  min_step_seconds: number;
+  max_step_seconds: number;
+  default_window_before_seconds: number;
+  default_window_after_seconds: number;
+  default_step_seconds: number;
+  max_samples_per_scenario: number;
+  max_scenarios: number;
+  scenario_ttl_seconds: number;
+  archived_demo_available: boolean;
+  archived_demo_label: string;
+  supported_modes: SimulationMode[];
+  supported_frames: SimulationFrame[];
+}
+
+export interface SimulationFromConjunctionRequest {
+  event_id: string;
+  dataset_id?: string | null;
+  job_id?: string | null;
+  mode: SimulationMode;
+  window_before_seconds: number;
+  window_after_seconds: number;
+  step_seconds: number;
+}
+
+export interface SimulationArchivedDemoRequest {
+  mode: SimulationMode;
+  window_before_seconds: number;
+  window_after_seconds: number;
+  step_seconds: number;
+}
+
+export interface SimulationContextLink {
+  eventId: string;
+  datasetId: string | null;
+  jobId: string | null;
+  primaryNoradId: number;
+  primaryName: string;
+  secondaryNoradId: number;
+  secondaryName: string;
+  tcaUtc: string;
+  minimumSeparationKm: number;
+}
+
+export type SecondaryScreeningStatus =
+  | 'completed'
+  | 'partial'
+  | 'not_performed'
+  | 'unavailable';
+
+export interface SimulationAvoidanceRequest {
+  target_role: SimulationObjectRole;
+  lead_time_seconds: number;
+  radial_m_s: number;
+  along_track_m_s: number;
+  cross_track_m_s: number;
+}
+
+export interface SimulationAvoidanceSample {
+  t_utc: string;
+  t_rel_tca_seconds: number;
+  adjusted_gcrs_km: [number, number, number];
+  adjusted_local_km: [number, number, number];
+  adjusted_itrf_km: [number, number, number];
+  adjusted_separation_km: number;
+  original_separation_km: number;
+  post_burn: boolean;
+}
+
+export interface SimulationAvoidanceResponse {
+  scenario_id: string;
+  target_role: SimulationObjectRole;
+  target_norad_cat_id: number;
+  target_object_name: string;
+  maneuver_burn_utc: string;
+  maneuver_burn_t_rel_s: number;
+  delta_v_rtn_m_s: [number, number, number];
+  delta_v_gcrs_m_s: [number, number, number];
+  delta_v_magnitude_m_s: number;
+  dynamics_model: string;
+  original_miss_distance_km: number;
+  adjusted_miss_distance_km: number;
+  miss_distance_change_km: number;
+  original_tca_utc: string;
+  adjusted_tca_utc: string;
+  adjusted_tca_t_rel_s: number;
+  adjusted_minimum_at_window_boundary: boolean;
+  secondary_screening_status: SecondaryScreeningStatus;
+  secondary_screening_note: string;
+  maneuver_authority_note: string;
+  limitations: string[];
+  samples: SimulationAvoidanceSample[];
+}
+
+export type ManeuverOutcomeClassification =
+  | 'improved'
+  | 'worsened'
+  | 'no_meaningful_change';
+
+export interface SimulationManeuverComparison {
+  original_miss_distance_km: number;
+  adjusted_miss_distance_km: number;
+  signed_separation_change_km: number;
+  separation_ratio: number | null;
+  percentage_change: number | null;
+  tca_shift_seconds: number;
+  total_delta_v_m_s: number;
+  outcome_classification: ManeuverOutcomeClassification;
+  meaningful_change_threshold_km: number;
+  secondary_screening_status: SecondaryScreeningStatus;
+  note: string;
+}
+
+export interface SimulationEvidenceSnapshot {
+  scenario_id: string;
+  scenario_version: string;
+  avoidance_version: string;
+  retrieved_at_utc: string;
+  mode: SimulationMode;
+  status: SimulationScenarioStatus;
+  source_type: SimulationSourceType;
+  source_label: string;
+  event_id: string;
+  dataset_id: string | null;
+  job_id: string | null;
+  created_at_utc: string;
+  expires_at_utc: string;
+  evaluation_reference_time_utc: string;
+  screening_completeness: string;
+  primary_object: SimulationObjectMetadata;
+  secondary_object: SimulationObjectMetadata;
+  original_tca_utc: string;
+  original_miss_distance_km: number;
+  original_relative_velocity_km_s: number;
+  original_risk_score: number | null;
+  original_risk_classification: string | null;
+  scientific_confidence: string | null;
+  reference_frames: string[];
+  hypothetical_assumption: HypotheticalCollisionAssumption | null;
+  representative_fragment_seed: number | null;
+  avoidance_available: boolean;
+  avoidance_target_object: string | null;
+  avoidance_burn_utc: string | null;
+  avoidance_lead_time_seconds: number | null;
+  avoidance_delta_v_rtn_m_s: [number, number, number] | null;
+  avoidance_dynamics_model: string | null;
+  maneuver_comparison: SimulationManeuverComparison | null;
+  scientific_limitations: string[];
+}
+
+export interface SimulationReportCitation {
+  title: string;
+  section_or_page: string | null;
+  source_url: string | null;
+  chunk_id: string;
+}
+
+export interface SimulationReportResponse {
+  report_id: string;
+  title: string;
+  generated_at_utc: string;
+  evidence_snapshot: SimulationEvidenceSnapshot;
+  executive_summary: string;
+  ai_interpretation: string | null;
+  ai_interpretation_status: string;
+  ai_evidence_version: string | null;
+  citations: SimulationReportCitation[];
+  disclosures_and_limitations: string[];
+}
+
+export interface SimulationAiLinkContext {
+  scenarioId: string;
+  scenarioVersion: string;
+  avoidanceVersion: string;
+  avoidanceStale: boolean;
+}

@@ -22,6 +22,7 @@ from app.routers.maneuver_router import router as maneuver_router
 from app.routers.orbit_router import router as orbit_router
 from app.routers.risk_router import router as risk_router
 from app.routers.satellite_router import router as satellite_router
+from app.routers.simulation_router import router as simulation_router
 
 # ---------------------------------------------------------------------------
 # Logging setup
@@ -80,8 +81,9 @@ async def lifespan(app: FastAPI):
     session_context_service.shutdown_session_store()
     kb_retrieval_service.shutdown_retrieval_service()
     optimization_service.release_all_reconstructions()
-    from app.services import collision_job_service
+    from app.services import collision_job_service, simulation_service
 
+    simulation_service.shutdown_simulation_service()
     collision_job_service.shutdown_collision_jobs()
     collision_service.shutdown_collision_executor()
     satellite_service.shutdown_background_tasks()
@@ -132,6 +134,7 @@ app.include_router(collision_router)
 app.include_router(risk_router)
 app.include_router(maneuver_router)
 app.include_router(knowledge_router)
+app.include_router(simulation_router)
 
 
 # ---------------------------------------------------------------------------

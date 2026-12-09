@@ -11,6 +11,10 @@ import type {
   ManeuverSimulationResult,
   PublicManeuverOptimizeResponse,
   SatelliteCategory,
+  SimulationAiLinkContext,
+  SimulationAvoidanceResponse,
+  SimulationContextLink,
+  SimulationScenarioMetadata,
 } from '@/types/api';
 
 export type DashboardTab =
@@ -18,6 +22,7 @@ export type DashboardTab =
   | 'earth-orbit'
   | 'conjunctions'
   | 'maneuvers'
+  | 'simulation-lab'
   | 'flight-director'
   | 'reports'
   | 'analytics';
@@ -57,6 +62,7 @@ const VALID_TABS: readonly DashboardTab[] = [
   'earth-orbit',
   'conjunctions',
   'maneuvers',
+  'simulation-lab',
   'flight-director',
   'reports',
   'analytics',
@@ -166,6 +172,16 @@ interface MissionControlContextValue {
   setLatestOptimization: (res: PublicManeuverOptimizeResponse | null) => void;
   flightDirectorTurns: FlightDirectorTurnItem[];
   setFlightDirectorTurns: React.Dispatch<React.SetStateAction<FlightDirectorTurnItem[]>>;
+  simulationSourceContext: SimulationContextLink | null;
+  setSimulationSourceContext: (ctx: SimulationContextLink | null) => void;
+  latestSimulationScenario: SimulationScenarioMetadata | null;
+  setLatestSimulationScenario: (scenario: SimulationScenarioMetadata | null) => void;
+  latestSimulationAvoidance: SimulationAvoidanceResponse | null;
+  setLatestSimulationAvoidance: (avoidance: SimulationAvoidanceResponse | null) => void;
+  simulationAiContext: SimulationAiLinkContext | null;
+  setSimulationAiContext: (ctx: SimulationAiLinkContext | null) => void;
+  latestSimulationAiResponse: DecisionSupportResponse | null;
+  setLatestSimulationAiResponse: (res: DecisionSupportResponse | null) => void;
 }
 
 const MissionControlContext = createContext<MissionControlContextValue | null>(null);
@@ -263,6 +279,11 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
   const [latestScreening, setLatestScreening] = useState<CollisionScreenResponse | null>(null);
   const [latestRiskByEventId, setLatestRiskByEventId] = useState<Record<string, ConjunctionRiskAssessment>>({});
   const [latestManeuverAssessment, setLatestManeuverAssessment] = useState<FinalManeuverAssessmentResponse | null>(null);
+  const [simulationSourceContext, setSimulationSourceContext] = useState<SimulationContextLink | null>(null);
+  const [latestSimulationScenario, setLatestSimulationScenario] = useState<SimulationScenarioMetadata | null>(null);
+  const [latestSimulationAvoidance, setLatestSimulationAvoidance] = useState<SimulationAvoidanceResponse | null>(null);
+  const [simulationAiContext, setSimulationAiContext] = useState<SimulationAiLinkContext | null>(null);
+  const [latestSimulationAiResponse, setLatestSimulationAiResponse] = useState<DecisionSupportResponse | null>(null);
   const [latestManeuverSimulation, setLatestManeuverSimulation] = useState<ManeuverSimulationResult | null>(null);
   const [latestOptimization, setLatestOptimization] = useState<PublicManeuverOptimizeResponse | null>(null);
   const [flightDirectorTurns, setFlightDirectorTurns] = useState<FlightDirectorTurnItem[]>([]);
@@ -561,6 +582,16 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       setLatestOptimization,
       flightDirectorTurns,
       setFlightDirectorTurns,
+      simulationSourceContext,
+      setSimulationSourceContext,
+      latestSimulationScenario,
+      setLatestSimulationScenario,
+      latestSimulationAvoidance,
+      setLatestSimulationAvoidance,
+      simulationAiContext,
+      setSimulationAiContext,
+      latestSimulationAiResponse,
+      setLatestSimulationAiResponse,
     }),
     [
       activeTab,
@@ -615,6 +646,11 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       latestManeuverSimulation,
       latestOptimization,
       flightDirectorTurns,
+      simulationSourceContext,
+      latestSimulationScenario,
+      latestSimulationAvoidance,
+      simulationAiContext,
+      latestSimulationAiResponse,
     ],
   );
 

@@ -199,3 +199,19 @@ $env:AI_ENABLED = "0"   # Set to "1" with local Ollama (qwen3:4b-instruct) if AI
 - **No Built-In User Authentication:** `session_id` isolates local conversation context only; public deployments require external TLS and reverse-proxy authentication.
 - **AI Reliability & Latency:** Local `qwen3:4b-instruct` grounded explanations had `64.29%` automated grounded success, `0%` multi-turn evaluation accuracy, and `20.91s` warm latency in Step 6 targeted evaluation (`docs/reports/phase6d_eval_report.json` has `overall_passed: false` with unmet acceptance targets); deterministic factual queries (`succeeded_deterministic`) and `partial_results` fallback do not depend on LLM reliability.
 - **Unverified Deployment Targets:** Containerized Docker builds, multi-replica horizontal scaling (in-memory session/result caches are single-process), and remote OpenAI-compatible inference providers have not been runtime-verified in this repository.
+
+---
+
+## 7. Step 11 — Simulation-Aware AI Flight Director & Reporting Contracts
+
+- **`GET /api/simulations/{scenario_id}/context`** (requires `X-Kessler-Session-Id` header matching the scenario owner) -> `SimulationEvidenceSnapshot`:
+  - Returns authoritative server-side simulation state (`scenario_id`, `mode`, `scenario_version`, `avoidance_version`, genuine encounter metrics, hypothetical collision context if Mode B, and deterministic `maneuver_comparison` if avoidance was computed).
+  - Enforces scenario TTL (`410` on expired scenario, `403` on session mismatch, `404` on unknown scenario).
+- **`POST /api/ai/chat` (Simulation Context Extension):**
+  - Optional fields: `simulation_scenario_id`, `simulation_session_id`, `expected_simulation_version`, `expected_avoidance_version`.
+  - When `simulation_scenario_id` is supplied, the backend loads the authoritative `SimulationEvidenceSnapshot` directly from `simulation_service` (never trusting client-supplied metrics), validates version/session match (`409` on stale version/avoidance), retrieves KB citations via `kb_retrieval_service.retrieve_evidence`, and returns `simulation_evidence` in `DecisionSupportResponse`.
+  - If the local LLM (`qwen3:4b-instruct`) is unavailable, times out, or fails numerical/grounding validation, `outcome_status` degrades cleanly to `deterministic_fallback` with deterministic physics-grounded explanations and explicit distinction between genuine Mode A evidence and counterfactual Mode B impact assumptions.
+- **`GET /api/simulations/{scenario_id}/report`** (requires `X-Kessler-Session-Id`) -> `SimulationReportResponse`:
+  - Returns structured executive dossier, genuine encounter evidence, hypothetical Mode B impact section (if applicable), deterministic avoidance comparison (`improved`, `worsened`, or `no_meaningful_change` using `0.0001 km` threshold), methodology, limitations, and KB citations.
+- **`GET /api/simulations/{scenario_id}/report.pdf`** (requires `X-Kessler-Session-Id`) -> `application/pdf`:
+  - Streams an in-memory PDF 1.4 mission report (`Content-Disposition: attachment; filename="kessler-simulation-{scenario_id}.pdf"`) generated with zero orbital re-propagation.
