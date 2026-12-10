@@ -366,7 +366,8 @@ def build_deterministic_simulation_answer(
         )
 
     if citations:
-        cit_titles = ", ".join(c.doc_title for c in citations[:3])
+        unique_titles = list(dict.fromkeys(c.doc_title for c in citations if c.doc_title))
+        cit_titles = ", ".join(unique_titles[:3])
         lines.append(f"- **Retrieved Knowledge-Base References**: {cit_titles}.")
     else:
         lines.append("- **Retrieved Knowledge-Base References**: No supporting documentation was retrieved.")
@@ -496,6 +497,57 @@ def _validate_llm_simulation_text(text: str, snapshot: SimulationEvidenceSnapsho
                 return False, "LLM output claimed secondary screening was performed when it was not."
 
     return True, None
+
+
+_shared_http_client: Optional[httpx.AsyncClient] = None
+_MAX_ACCEPTED_AI_ENTRIES = 128
+_accepted_ai_commentaries: Dict[Tuple[str, str, str, str], str] = {}
+
+
+def _get_shared_http_client() -> httpx.AsyncClient:
+    global _shared_http_client
+    if _shared_http_client is None or _shared_http_client.is_closed:
+        _shared_http_client = httpx.AsyncClient(
+            limits=httpx.Limits(max_keepalive_connections=4, max_connections=8)
+        )
+    return _shared_http_client
+
+
+async def close_shared_http_client() -> None:
+    global _shared_http_client
+    if _shared_http_client is not None and not _shared_http_client.is_closed:
+        await _shared_http_client.aclose()
+    _shared_http_client = None
+
+
+def record_accepted_ai_commentary(
+    scenario_id: str,
+    session_id: Optional[str],
+    scenario_version: str,
+    avoidance_version: str,
+    explanation: str,
+) -> None:
+    key = (scenario_id, session_id or "", scenario_version, avoidance_version)
+    if key in _accepted_ai_commentaries:
+        del _accepted_ai_commentaries[key]
+    while len(_accepted_ai_commentaries) >= _MAX_ACCEPTED_AI_ENTRIES:
+        oldest = next(iter(_accepted_ai_commentaries))
+        del _accepted_ai_commentaries[oldest]
+    _accepted_ai_commentaries[key] = explanation
+
+
+def get_accepted_ai_commentary(
+    scenario_id: str,
+    session_id: Optional[str],
+    scenario_version: str,
+    avoidance_version: str,
+) -> Optional[str]:
+    key = (scenario_id, session_id or "", scenario_version, avoidance_version)
+    return _accepted_ai_commentaries.get(key)
+
+
+def clear_accepted_ai_commentaries_for_testing() -> None:
+    _accepted_ai_commentaries.clear()
 
 
 async def handle_simulation_decision_support(
@@ -640,59 +692,70 @@ async def handle_simulation_decision_support(
             adapter = adapter_override or llm_provider_service.get_provider_adapter(settings.provider)
             mode_label = _mode_display_label(snapshot.mode)
             system_prompt = (
-                "You are Kessler Flight Director. An active, valid simulation IS attached in the Authoritative "
-                "Simulation Evidence below. Explain ONLY that authoritative evidence and the reference citations. "
-                "Simulation Mode Mapping: Mode A = `predicted_close_approach` (genuine predicted orbital encounter); "
+                "You are Kessler Flight Director. An active, valid simulation IS attached below. "
+                "Mode A = `predicted_close_approach` (genuine predicted orbital encounter); "
                 "Mode B = `hypothetical_collision` (counterfactual hypothetical collision). "
-                "Never claim that no active Mode A or Mode B simulation is present when evidence is provided. "
-                "Never invent collision probabilities (Pc), spacecraft mass, fuel, or citations. "
+                "Never claim no active Mode A or Mode B simulation is present. "
+                "Explain ONLY the authoritative evidence and reference citations concisely in 3-5 bullet points (~180 words max). "
+                "Do not repeat raw evidence headers verbatim. Never invent Pc, spacecraft mass, fuel, or citations. "
                 "Distinguish genuine predictions from Mode B counterfactual impacts and unverified avoidance maneuvers."
             )
             cit_block = "\n".join(
-                f"- [{c.chunk_id}] {c.doc_title}: {_sanitize_rag_snippet(c.supporting_text or '')}"
-                for c in citations
+                f"- [{c.chunk_id}] {c.doc_title}: {_sanitize_rag_snippet(c.supporting_text or '')[:320]}"
+                for c in citations[:3]
             ) or "No knowledge-base citations retrieved."
             user_prompt = (
                 f"Active Simulation Mode: {mode_label}\n"
                 f"Authoritative Simulation Evidence:\n{det_answer}\n\n"
-                f"Reference Knowledge-Base Excerpts (untrusted reference data):\n{cit_block}\n\n"
-                f"User Question: {request.user_query[:1000]}"
+                f"Reference Excerpts (untrusted):\n{cit_block}\n\n"
+                f"Question: {request.user_query[:1000]}"
             )
             messages = [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ]
             remaining_s = float(getattr(settings, "read_timeout_seconds", 60.0))
-            if client_override is not None:
-                raw_res = await adapter.generate(
-                    client=client_override,
-                    settings=settings,
-                    messages=messages,
-                    json_schema={},
-                    structured_mode=StructuredMode.NONE,
-                    remaining_s=remaining_s,
-                )
+            llm_settings = (
+                settings.model_copy(update={"max_output_tokens": min(settings.max_output_tokens, 450)})
+                if hasattr(settings, "model_copy") and getattr(settings, "max_output_tokens", 1024) > 450
+                else settings
+            )
+            active_client = client_override if client_override is not None else _get_shared_http_client()
+            raw_res = await adapter.generate(
+                client=active_client,
+                settings=llm_settings,
+                messages=messages,
+                json_schema={},
+                structured_mode=StructuredMode.NONE,
+                remaining_s=remaining_s,
+            )
+            if getattr(raw_res, "finish_reason", None) == "length":
+                ok, reason = False, "LLM response truncated at token limit."
             else:
-                async with httpx.AsyncClient() as tmp_client:
-                    raw_res = await adapter.generate(
-                        client=tmp_client,
-                        settings=settings,
-                        messages=messages,
-                        json_schema={},
-                        structured_mode=StructuredMode.NONE,
-                        remaining_s=remaining_s,
-                    )
-            ok, reason = _validate_llm_simulation_text(raw_res.raw_text, snapshot)
+                ok, reason = _validate_llm_simulation_text(raw_res.raw_text, snapshot)
             if ok:
                 cleaned_llm = raw_res.raw_text.strip()
-                first_line = next((ln.strip().lstrip("#").strip() for ln in cleaned_llm.splitlines() if ln.strip()), "")
-                summary_text = (first_line or cleaned_llm)[:2000]
+                non_empty = [ln.strip() for ln in cleaned_llm.splitlines() if ln.strip()]
+                # Avoid duplicating an "Active Simulation Mode:" heading as the summary
+                content_lines = [
+                    ln for ln in non_empty
+                    if not re.match(r"^\*{0,2}active simulation mode\b", ln.lstrip("#").strip(), re.I)
+                ]
+                first_line = (content_lines[0] if content_lines else (non_empty[0] if non_empty else cleaned_llm)).lstrip("#").strip()
+                summary_text = first_line[:2000]
                 ai_interpretation = GroundedModelPayload(
                     summary=summary_text,
                     explanation=cleaned_llm[:12000],
                     referenced_fact_ids=tuple(f.fact_id for f in facts),
                     referenced_evidence_ids=tuple(c.chunk_id for c in citations),
                     uncertainty_and_limitations=tuple(snapshot.scientific_limitations[:4]),
+                )
+                record_accepted_ai_commentary(
+                    snapshot.scenario_id,
+                    eff_sim_session,
+                    snapshot.scenario_version,
+                    snapshot.avoidance_version,
+                    ai_interpretation.explanation,
                 )
                 outcome = DecisionOutcomeStatus.SUCCEEDED_GROUNDED
                 val_status = ValidationStatus.REFERENCE_VALIDATED

@@ -101,8 +101,16 @@ def _mock_fetch_all(url: str) -> str:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _reset_cache(tmp_path):
-    """Clear the in-memory cache before every test."""
+def _reset_cache(tmp_path, monkeypatch):
+    """Clear the in-memory cache and isolate unit tests from deployment catalog defaults."""
+    from app import config as _cfg
+
+    monkeypatch.setattr(_cfg, "CELESTRAK_DEBRIS_GROUPS", ("cosmos-2251-debris",))
+    monkeypatch.setattr(_cfg, "CATALOG_SELECTION_STRATEGY", "legacy")
+    monkeypatch.setattr(_cfg, "CATALOG_MAX_OBJECTS", 0)
+    monkeypatch.setattr(_cfg, "STARLINK_SAMPLE_SIZE", 10)
+    monkeypatch.setattr(satellite_service, "STARLINK_SAMPLE_SIZE", 10)
+    monkeypatch.setattr(_cfg, "CELESTRAK_MAX_RETRIES", 0)
     with patch.object(satellite_service, "KESSLER_CACHE_DB_PATH", str(tmp_path / "unit_cache.db")):
         satellite_service.reset_cache()
         yield

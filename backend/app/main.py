@@ -81,8 +81,9 @@ async def lifespan(app: FastAPI):
     session_context_service.shutdown_session_store()
     kb_retrieval_service.shutdown_retrieval_service()
     optimization_service.release_all_reconstructions()
-    from app.services import collision_job_service, simulation_service
+    from app.services import collision_job_service, simulation_ai_service, simulation_service
 
+    await simulation_ai_service.close_shared_http_client()
     simulation_service.shutdown_simulation_service()
     collision_job_service.shutdown_collision_jobs()
     collision_service.shutdown_collision_executor()

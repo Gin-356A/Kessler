@@ -211,12 +211,15 @@ describe('Step 11 FlightDirector & Reports simulation integration', () => {
     render(
       <SafeMarkdown
         content={
-          '**Mode A**: Miss `0.424616 km`.\n\n- [Safe Link](https://nasa.gov)\n- [Bad Link](javascript:alert(1))'
+          '**Mode A**: *CRITICAL* Miss `0.424616 km`.\n\n> Authoritative note\n\n| Metric | Value |\n|---|---|\n| Miss | 0.424616 km |\n\n- [Safe Link](https://nasa.gov)\n- [Bad Link](javascript:alert(1))'
         }
       />,
     );
     expect(screen.getAllByText('Mode A').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('CRITICAL').tagName).toBe('EM');
     expect(screen.getAllByText('0.424616 km').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Authoritative note')).toBeInTheDocument();
+    expect(screen.getByRole('table')).toBeInTheDocument();
     expect(screen.queryByText(/\*\*Mode A\*\*/)).not.toBeInTheDocument();
     const safeLink = screen.getByRole('link', { name: 'Safe Link' });
     expect(safeLink).toHaveAttribute('href', 'https://nasa.gov');

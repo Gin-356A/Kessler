@@ -44,8 +44,10 @@ from app.services import (
 @pytest.fixture(autouse=True)
 def _clean_sim():
     simulation_service.clear_scenarios_for_testing()
+    simulation_ai_service.clear_accepted_ai_commentaries_for_testing()
     yield
     simulation_service.clear_scenarios_for_testing()
+    simulation_ai_service.clear_accepted_ai_commentaries_for_testing()
 
 
 def _mock_retrieval(req: KnowledgeRetrievalRequest) -> KnowledgeRetrievalResponse:
@@ -718,3 +720,72 @@ def test_contradictory_llm_claims_rejected_and_physics_separated():
     assert resp_missing.outcome_status == DecisionOutcomeStatus.CLARIFICATION_REQUIRED
     assert resp_missing.clarification is not None
     assert resp_missing.clarification.reason_code == "SIMULATION_CONTEXT_MISSING"
+
+
+def test_pdf_redesign_cases_a_to_f_and_citation_dedup():
+    meta_a = simulation_service.create_archived_demo_scenario(
+        SimulationArchivedDemoRequest(
+            mode=SimulationMode.PREDICTED_CLOSE_APPROACH,
+            window_before_seconds=20.0,
+            window_after_seconds=20.0,
+            step_seconds=5.0,
+        ),
+        session_id="sess-pdf6",
+    )
+    snap_a = simulation_ai_service.build_simulation_evidence_snapshot(meta_a.scenario_id, session_id="sess-pdf6")
+
+    # Deduplicated citation titles in deterministic answer when chunks share doc_title
+    cit_1 = _mock_retrieval(KnowledgeRetrievalRequest(query="test", top_k=2)).evidence_items[0].citation
+    dup_cit = cit_1.model_copy(update={"citation_id": "cit_2", "chunk_id": "chunk_nasa_ca_002", "page_start": 24})
+    det_txt = simulation_ai_service.build_deterministic_simulation_answer(snap_a, "Explain", (cit_1, dup_cit))
+    assert det_txt.count("NASA Spacecraft Conjunction Assessment and Collision Avoidance Best Practices") == 1
+
+    # Case A & E: Mode A without avoidance, deterministic_only -> sequential sections 1..5 (no skipped numbers)
+    rep_a = simulation_report_service.build_simulation_report(meta_a.scenario_id, session_id="sess-pdf6", include_citations=False)
+    pdf_a = simulation_report_service.render_simulation_report_pdf_bytes(rep_a)
+    text_a = "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(pdf_a)).pages)
+    for heading in ("1. EXECUTIVE SUMMARY", "2. SPACECRAFT", "3. GENUINE ENCOUNTER", "4. AI INTERPRETATION", "5. METHODOLOGY"):
+        assert heading in text_a
+    assert "Page 1 of " in text_a
+
+    # Case C & F: Improving avoidance (+1.0 m/s) + server-accepted version-matched validated AI commentary
+    simulation_service.compute_avoidance_for_scenario(
+        meta_a.scenario_id,
+        SimulationAvoidanceRequest(target_role=SimulationObjectRole.PRIMARY, lead_time_seconds=1800.0, along_track_m_s=1.0),
+        session_id="sess-pdf6",
+    )
+    snap_pos = simulation_ai_service.build_simulation_evidence_snapshot(meta_a.scenario_id, session_id="sess-pdf6")
+    ver_pos = f"{snap_pos.scenario_version}:{snap_pos.avoidance_version}"
+
+    # Tampered / unrecorded AI commentary with matching version MUST be rejected
+    rep_tampered = simulation_report_service.build_simulation_report(
+        meta_a.scenario_id,
+        session_id="sess-pdf6",
+        ai_interpretation="Tampered fabricated commentary claiming 0% risk.",
+        ai_evidence_version=ver_pos,
+        include_citations=False,
+    )
+    assert rep_tampered.ai_interpretation is None
+    assert rep_tampered.ai_interpretation_status == "untrusted_excluded"
+
+    # Server-recorded validated commentary is accepted
+    accepted_text = "Validated AI note: +1.0 m/s along-track increased miss distance to 3.346294 km."
+    simulation_ai_service.record_accepted_ai_commentary(
+        meta_a.scenario_id,
+        "sess-pdf6",
+        snap_pos.scenario_version,
+        snap_pos.avoidance_version,
+        accepted_text,
+    )
+    rep_f = simulation_report_service.build_simulation_report(
+        meta_a.scenario_id,
+        session_id="sess-pdf6",
+        ai_interpretation=accepted_text,
+        ai_evidence_version=ver_pos,
+        include_citations=False,
+    )
+    assert rep_f.ai_interpretation_status == "included"
+    pdf_f = simulation_report_service.render_simulation_report_pdf_bytes(rep_f)
+    text_f = "\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(pdf_f)).pages)
+    assert "4. AVOIDANCE MANEUVER" in text_f and "5. AI INTERPRETATION" in text_f and "6. METHODOLOGY" in text_f
+    assert "Original Miss" in text_f and "Adjusted Miss" in text_f and "Validated AI note" in text_f

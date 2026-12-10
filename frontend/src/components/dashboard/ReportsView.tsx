@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, Download, FileText, Printer, ShieldAlert } from 'lucide-react';
 import { downloadSimulationReportPdf } from '@/api/endpoints';
+import { SafeMarkdown } from '@/components/common/SafeMarkdown';
 import { PageOrbitalBackdrop } from '@/components/ui/PageOrbitalBackdrop';
 import { MOTION_EASE } from '@/components/ui/motion';
 import { Badge, Button } from '@/components/ui/primitives';
@@ -56,10 +57,14 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
     try {
       const evSnap = matchingAiResponse?.simulation_evidence;
       const aiVer = evSnap ? `${evSnap.scenario_version}:${evSnap.avoidance_version}` : null;
+      const validAiText =
+        matchingAiResponse?.outcome_status === 'succeeded_grounded' && matchingAiResponse.ai_interpretation
+          ? matchingAiResponse.ai_interpretation.explanation.slice(0, 1800)
+          : null;
       const { blob, filename } = await downloadSimulationReportPdf(
         latestSimulationScenario.scenario_id,
-        matchingAiResponse?.direct_answer ?? null,
-        aiVer,
+        validAiText,
+        validAiText ? aiVer : null,
       );
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -540,11 +545,27 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
                 ) : null}
 
                 {matchingAiResponse ? (
-                  <div className="border border-black p-4 space-y-2 text-sm">
+                  <div className="border border-black p-4 space-y-3 text-sm">
                     <div className="font-semibold text-black">
                       Flight Director Assessment ({matchingAiResponse.outcome_status})
                     </div>
-                    <p className="whitespace-pre-wrap text-black">{matchingAiResponse.direct_answer}</p>
+                    <SafeMarkdown content={matchingAiResponse.direct_answer} className="text-sm text-black" />
+                    {matchingAiResponse.outcome_status === 'succeeded_grounded' &&
+                    matchingAiResponse.ai_interpretation ? (
+                      <div className="border-t border-black/20 pt-2.5 space-y-1">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-[#2F4BC0]">
+                          Validated AI Commentary (included in PDF export)
+                        </div>
+                        <SafeMarkdown
+                          content={matchingAiResponse.ai_interpretation.explanation}
+                          className="text-sm text-black/90"
+                        />
+                      </div>
+                    ) : (
+                      <div className="text-xs text-black/70">
+                        Deterministic physics dossier only (no LLM commentary included in PDF export).
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="border border-black/40 p-3 text-xs text-black/80">

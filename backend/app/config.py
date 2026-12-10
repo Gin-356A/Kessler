@@ -163,8 +163,13 @@ CACHE_DURATION_SECONDS: int = _parse_int_env("CACHE_DURATION_SECONDS", "7200", m
 CELESTRAK_FAILURE_COOLDOWN_SECONDS: int = _parse_int_env(
     "CELESTRAK_FAILURE_COOLDOWN_SECONDS", "300", minimum=0
 )
+_DEFAULT_CACHE_DB = (
+    "data/kessler_expanded_master.db"
+    if (Path(__file__).resolve().parent.parent / "data" / "kessler_expanded_master.db").is_file()
+    else "data/kessler_cache.db"
+)
 KESSLER_CACHE_DB_PATH: str = _resolve_db_path(
-    os.getenv("KESSLER_CACHE_DB_PATH", "data/kessler_cache.db")
+    os.getenv("KESSLER_CACHE_DB_PATH", _DEFAULT_CACHE_DB)
 )
 KESSLER_OFFLINE_MODE: bool = _parse_bool_env("KESSLER_OFFLINE_MODE", "0")
 KESSLER_DEMO_REFERENCE_TIME: datetime | None = _parse_optional_utc_env(
@@ -197,7 +202,7 @@ ORBIT_POSITIONS_DEFAULT_LIMIT: int = _parse_int_env(
     "ORBIT_POSITIONS_DEFAULT_LIMIT", "100", minimum=1
 )
 ORBIT_POSITIONS_MAX_LIMIT: int = _parse_int_env(
-    "ORBIT_POSITIONS_MAX_LIMIT", "1000", minimum=1
+    "ORBIT_POSITIONS_MAX_LIMIT", "2000", minimum=1
 )
 ORBIT_EPOCH_AGE_WARNING_DAYS: float = _parse_float_env(
     "ORBIT_EPOCH_AGE_WARNING_DAYS", "7", minimum=0.0, exclusive_min=True
@@ -252,19 +257,19 @@ COLLISION_MIN_SUBDIVISION_INTERVAL_SECONDS: float = _parse_float_env(
     "COLLISION_MIN_SUBDIVISION_INTERVAL_SECONDS", "0.05", minimum=0.0, exclusive_min=True
 )
 COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING: int = _parse_int_env(
-    "COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING", "200000", minimum=100
+    "COLLISION_MAX_REFINEMENT_EVALS_PER_SCREENING", "2000000", minimum=100
 )
 COLLISION_MAX_OBJECTS: int = _parse_int_env(
-    "COLLISION_MAX_OBJECTS", "1000", minimum=2
+    "COLLISION_MAX_OBJECTS", "2000", minimum=2
 )
 COLLISION_MAX_PAIRS: int = _parse_int_env(
-    "COLLISION_MAX_PAIRS", "500000", minimum=1
+    "COLLISION_MAX_PAIRS", "2000000", minimum=1
 )
 COLLISION_MAX_COARSE_PAIR_INTERVALS: int = _parse_int_env(
-    "COLLISION_MAX_COARSE_PAIR_INTERVALS", "450000000", minimum=1000
+    "COLLISION_MAX_COARSE_PAIR_INTERVALS", "4500000000", minimum=1000
 )
 COLLISION_MAX_CANDIDATE_INTERVALS: int = _parse_int_env(
-    "COLLISION_MAX_CANDIDATE_INTERVALS", "100000", minimum=100
+    "COLLISION_MAX_CANDIDATE_INTERVALS", "400000", minimum=100
 )
 COLLISION_MAX_CONCURRENT_SCREENINGS: int = _parse_int_env(
     "COLLISION_MAX_CONCURRENT_SCREENINGS", "1", minimum=1
@@ -546,20 +551,25 @@ STEP4_ASSESS_MAX_FINALISTS: int = _parse_int_env(
 # ---------------------------------------------------------------------------
 
 # How many Starlink records to keep from the full dataset (up to 500)
-STARLINK_SAMPLE_SIZE: int = _parse_int_env("STARLINK_SAMPLE_SIZE", "10", minimum=1)
+STARLINK_SAMPLE_SIZE: int = _parse_int_env("STARLINK_SAMPLE_SIZE", "500", minimum=1)
 
 # Optional cap on debris records (0 = unlimited / all valid records from configured groups)
 DEBRIS_SAMPLE_SIZE: int = _parse_int_env("DEBRIS_SAMPLE_SIZE", "0", minimum=0)
 
 # Optional cap on total selected catalog objects (0 = unlimited / legacy per-category; max 2000 in Step 3)
-CATALOG_MAX_OBJECTS: int = _parse_int_env("CATALOG_MAX_OBJECTS", "0", minimum=0)
+CATALOG_MAX_OBJECTS: int = _parse_int_env("CATALOG_MAX_OBJECTS", "2000", minimum=0)
 
 # Catalog selection strategy: 'legacy' (preserve existing order) or 'deterministic_nested'
-CATALOG_SELECTION_STRATEGY: str = os.getenv("CATALOG_SELECTION_STRATEGY", "legacy").strip().lower()
+CATALOG_SELECTION_STRATEGY: str = os.getenv("CATALOG_SELECTION_STRATEGY", "deterministic_nested").strip().lower()
 
-# Comma-separated CelesTrak debris groups (legacy default: cosmos-2251-debris)
+# Comma-separated CelesTrak debris groups (Step 3 expanded groups)
 CELESTRAK_DEBRIS_GROUPS: tuple[str, ...] = tuple(
-    g.strip() for g in os.getenv("CELESTRAK_DEBRIS_GROUPS", "cosmos-2251-debris").split(",") if g.strip()
+    g.strip()
+    for g in os.getenv(
+        "CELESTRAK_DEBRIS_GROUPS",
+        "cosmos-2251-debris,fengyun-1c-debris,iridium-33-debris,cosmos-1408-debris",
+    ).split(",")
+    if g.strip()
 )
 
 # Bounded retries for transient CelesTrak network/5xx errors (never retries 4xx/429)
