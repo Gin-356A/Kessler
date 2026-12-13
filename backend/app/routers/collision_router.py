@@ -53,6 +53,8 @@ def _handle_collision_error(exc: Exception) -> None:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if isinstance(exc, ProviderUnavailableError):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if isinstance(exc, MemoryError):
+        raise HTTPException(status_code=503, detail="Allocation failed. Free RAM or narrow the catalog.") from exc
     if isinstance(exc, ScreeningOverloadError):
         raise HTTPException(
             status_code=429,
@@ -308,8 +310,9 @@ def cancel_collision_job(
 def get_collision_job_result(
     job_id: str,
     x_kessler_session_id: Optional[str] = Header(None, alias="X-Kessler-Session-Id"),
+    page: int = 0,
 ):
     try:
-        return collision_job_service.get_job_manager().get_result(job_id, session_id=x_kessler_session_id)
+        return collision_job_service.get_job_manager().get_result(job_id, session_id=x_kessler_session_id, page=page)
     except Exception as exc:
         _handle_job_error(exc)

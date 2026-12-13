@@ -29,7 +29,7 @@ def test_template_keys():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
             if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
                 if ast.unparse(node.func) in {
-                    "os.getenv", "os.environ.get", "_parse_int_env", "_parse_float_env",
+                    "os.getenv", "os.environ.get", "_compute_limit", "_parse_int_env", "_parse_float_env",
                     "_parse_bool_env", "_parse_optional_utc_env",
                 }:
                     keys.add(node.args[0].value)
@@ -40,6 +40,7 @@ def test_template_keys():
     assert documented == keys - INTERNAL
     assert keys - set(active) <= {
         "KESSLER_CACHE_DB_PATH", "KESSLER_DEMO_REFERENCE_TIME", "SIMULATION_ARCHIVED_DEMO_PATH",
+        "KESSLER_COMPUTE_ADMIN",  # Optional secret stays commented out.
         *(k for k in keys if k.startswith("KB_") and k.endswith(("_DIR", "_PATH"))),
     } | INTERNAL
 

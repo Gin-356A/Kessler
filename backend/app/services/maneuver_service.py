@@ -803,56 +803,25 @@ def build_simulation_context(
     else:
         eval_ref_utc = maneuver_utc
 
-    records_by_cat, warnings_by_cat, origins_by_cat, offline_mode, snap_token = (
-        satellite_service.capture_dataset_snapshot_with_token()
-    )
-
-    all_by_id: Dict[int, SatelliteRecord] = {}
-    for cat in SatelliteCategory:
-        for r in records_by_cat.get(cat, []):
-            if r.norad_cat_id not in all_by_id:
-                all_by_id[r.norad_cat_id] = r
-
-    selected_all = sorted(all_by_id.values(), key=lambda r: (r.norad_cat_id, r.category.value))
-    dataset_id = collision_service.compute_dataset_id(selected_all)
-    snap_warnings: List[str] = []
-    for cat in SatelliteCategory:
-        for w in warnings_by_cat.get(cat, []):
-            if w not in snap_warnings:
-                snap_warnings.append(w)
-    used_origins = [
-        origins_by_cat.get(c, satellite_service.DataSourceStatus.UNAVAILABLE)
-        for c in SatelliteCategory
-        if records_by_cat.get(c)
-    ]
-    data_status = satellite_service.DataSourceStatus.UNAVAILABLE
-    for prio in (
-        satellite_service.DataSourceStatus.DEMONSTRATION,
-        satellite_service.DataSourceStatus.STALE,
-        satellite_service.DataSourceStatus.PERSISTED,
-        satellite_service.DataSourceStatus.LIVE,
-    ):
-        if prio in used_origins:
-            data_status = prio
-            break
-    missing_cat = any(not records_by_cat.get(c) for c in satellite_service._cache)
-    metadata_digest = collision_service._build_metadata_digest(
-        origins_by_cat, snap_warnings, data_status, missing_cat, selected_all
-    )
-    token_digest = hashlib.sha256(repr(snap_token).encode("utf-8")).hexdigest()[:16] if snap_token is not None else dataset_id
-
-    target_rec = all_by_id.get(target_norad_id)
-    if target_rec is None:
-        if missing_cat:
-            raise ProviderUnavailableError(
-                f"Cannot verify NORAD {target_norad_id} because orbital dataset is incomplete."
-            )
-        raise SatelliteNotFoundError(f"No tracked object found with NORAD ID {target_norad_id}.")
-
-    if target_rec.category == SatelliteCategory.DEBRIS:
-        raise InvalidParametersError(
-            f"NORAD {target_norad_id} is classified as debris and cannot be simulated as a maneuver target."
+    if conjunction is None:
+        records, warnings, origins_by_cat, offline_mode, snap_token = (
+            satellite_service.capture_dataset_snapshot_with_token()
         )
+        dataset_id, metadata_digest, catalog = collision_service.catalog_identity(
+            records, warnings, origins_by_cat, offline_mode
+        )
+        token_digest = hashlib.sha256(repr(snap_token).encode()).hexdigest()[:16] if snap_token is not None else dataset_id
+        target_rec = next((r for r in catalog.records if r.norad_cat_id == target_norad_id), None)
+        if target_rec is None:
+            if catalog.missing:
+                raise ProviderUnavailableError(
+                    f"Cannot verify NORAD {target_norad_id} because orbital dataset is incomplete."
+                )
+            raise SatelliteNotFoundError(f"No tracked object found with NORAD ID {target_norad_id}.")
+        if target_rec.category == SatelliteCategory.DEBRIS:
+            raise InvalidParametersError(
+                f"NORAD {target_norad_id} is classified as debris and cannot be simulated as a maneuver target."
+            )
 
     sim_start_utc = maneuver_utc
     try:
@@ -879,6 +848,16 @@ def build_simulation_context(
             raise InvalidParametersError(str(exc)) from exc
         conj_evidence_id = evidence.evidence_id
         try:
+            # The evidence lease also pins its originating catalog during integration.
+            snapshot = collision_service.get_catalog_snapshot(evidence.dataset_id, evidence.metadata_digest)
+            if snapshot is None:
+                raise InvalidParametersError("Original orbital snapshot expired or was evicted. Rerun screening.")
+            conjunction_screening_completeness = evidence.screening_completeness
+            dataset_id = snapshot.dataset_id
+            metadata_digest = snapshot.metadata_digest
+            origins_by_cat = dict(snapshot.origins)
+            offline_mode = snapshot.offline_mode
+            token_digest = metadata_digest
             if conjunction.dataset_id != dataset_id:
                 raise InvalidParametersError(
                     f"Conjunction dataset_id '{conjunction.dataset_id}' does not match immutable snapshot dataset_id '{dataset_id}'."
@@ -899,6 +878,8 @@ def build_simulation_context(
             ev_target_rec = ev_rec_a if ev_rec_a.norad_cat_id == target_norad_id else ev_rec_b
             if ev_target_rec.norad_cat_id != target_norad_id or sec_rec.norad_cat_id != sec_id:
                 raise InvalidParametersError("Trusted screening evidence records do not match conjunction objects.")
+            if ev_target_rec.category == SatelliteCategory.DEBRIS:
+                raise InvalidParametersError("Debris cannot be simulated as a maneuver target.")
             target_rec = ev_target_rec
             sec_origin = origins_by_cat.get(sec_rec.category, satellite_service.DataSourceStatus.UNAVAILABLE).value
             secondary_snap = _record_to_frozen_snapshot(sec_rec, sec_origin)

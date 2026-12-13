@@ -1023,7 +1023,7 @@ def screen_finalist_secondary_conjunctions(
             max(1, config.ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES // max(1, n_t)),
         )
 
-        for c_idx, c_start in enumerate(range(0, len(eligible_catalog), max_chunk_objs)):
+        for c_start in range(0, len(eligible_catalog), max_chunk_objs):
             c_recs = eligible_catalog[c_start : c_start + max_chunk_objs]
             if (time.monotonic() - t_wall0) >= request.max_wall_clock_seconds or _shutdown_flag.is_set():
                 budget_hit = True
@@ -1034,8 +1034,8 @@ def screen_finalist_secondary_conjunctions(
             chunk_key = (
                 record.dataset_id,
                 record.dataset_metadata_digest,
-                c_idx,
-                len(c_recs),
+                # Different maneuver targets remove different rows from this catalog.
+                tuple(r.norad_cat_id for r in c_recs),
                 obs_start,
                 obs_end,
                 step_sec,
@@ -1446,6 +1446,7 @@ def run_public_optimization(
     rid = uuid.uuid4().hex[:16]
     exp = datetime.now(timezone.utc) + timedelta(seconds=config.SECONDARY_RESULT_TTL_SECONDS)
     pub_resp = PublicManeuverOptimizeResponse(
+        dataset_id=conjunction.dataset_id,
         result_id=rid,
         search_evidence=_search_evidence(opt_req, opt_res, conjunction, dynamics_model),
         optimization_id=opt_res.optimization_id,
@@ -1497,8 +1498,13 @@ def assess_maneuver_end_to_end(
 
     if conjunction is None:
         conjunction, screening_completeness = collision_service.resolve_trusted_conjunction_by_id(
-            request.conjunction_event_id
+            request.conjunction_event_id, request.dataset_id
         )
+
+    if request.conjunction_event_id != conjunction.event_id or (
+        request.dataset_id is not None and request.dataset_id != conjunction.dataset_id
+    ):
+        raise InvalidParametersError("Requested encounter does not match trusted dataset.")
 
     eval_ref = (
         normalize_utc_timestamp(evaluation_reference_time_utc)
@@ -1530,21 +1536,26 @@ def assess_maneuver_end_to_end(
         permitted_directions=request.permitted_directions,
         max_wall_clock_seconds=rem_opt,
     )
-    opt_res = optimization_service.optimize_avoidance_maneuver(
-        opt_req,
-        conjunction,
-        conjunction_screening_completeness=screening_completeness,
-        evaluation_reference_time_utc=eval_ref,
-        dynamics_model=request.dynamics_model,
-    )
-
-    target_obj = (
-        conjunction.object_a if conjunction.object_a.norad_cat_id == request.target_norad_id else conjunction.object_b
-    )
-    dataset_id = conjunction.dataset_id
-    meta_digest = (
-        opt_res.finalist_reconstructions[0].dataset_metadata_digest if opt_res.finalist_reconstructions else dataset_id
-    )
+    # Even a search with no finalists must report the original metadata digest.
+    try:
+        evidence, lease = collision_service.acquire_trusted_conjunction_evidence(conjunction)
+    except ValueError as exc:
+        raise InvalidParametersError("Original encounter expired. Rerun screening.") from exc
+    try:
+        dataset_id = evidence.dataset_id
+        meta_digest = evidence.metadata_digest
+        opt_res = optimization_service.optimize_avoidance_maneuver(
+            opt_req,
+            conjunction,
+            conjunction_screening_completeness=screening_completeness,
+            evaluation_reference_time_utc=eval_ref,
+            dynamics_model=request.dynamics_model,
+        )
+        target_obj = (
+            conjunction.object_a if conjunction.object_a.norad_cat_id == request.target_norad_id else conjunction.object_b
+        )
+    finally:
+        collision_service.release_trusted_evidence_lease(lease)
 
     evaluated_screens: List[SecondaryScreeningResult] = []
     selected_cand: Optional[CandidateResult] = None

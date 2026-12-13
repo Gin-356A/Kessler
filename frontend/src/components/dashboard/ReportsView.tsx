@@ -273,7 +273,7 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
                     <ShieldAlert className="h-4 w-4 shrink-0 text-black mt-1" aria-hidden="true" />
                     <div>
                       <strong>Scientific Constraints:</strong> Predicted close approaches under the {latestScreening.summary.threshold_km} km threshold within {latestScreening.summary.horizon_hours} h use GP/OMM elements propagated via SGP4. Probability of Collision (Pc) is unavailable because public OMM records omit state covariance matrices and hard-body radii; displayed scores (0–100) are heuristic rankings only.
-                      {latestScreening.summary.is_truncated ? ' Screening output was truncated at the requested limit.' : ''}
+                      {latestScreening.summary.is_truncated ? ` This report covers the loaded page of ${latestScreening.summary.returned_events} out of ${latestScreening.summary.total_events_detected} detected encounters.` : ''}
                     </div>
                   </div>
 
@@ -369,7 +369,7 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
                   <div className="border-l-2 border-black bg-white p-3.5 flex items-start gap-2.5">
                     <AlertTriangle className="h-4 w-4 shrink-0 text-black mt-1" aria-hidden="true" />
                     <div>
-                      <strong>Hypothetical Simulation Notice:</strong> Capability status is <code>{latestManeuverAssessment.capability_status}</code> and operational approval is strictly <code>false</code>. Propagation uses central gravity + J2 via DOP853; solar radiation pressure and finite burn losses are excluded.
+                      <strong>Maneuver dataset</strong> <code>{latestManeuverAssessment.dataset_id}</code>. <strong>Hypothetical Simulation Notice:</strong> Capability status is <code>{latestManeuverAssessment.capability_status}</code> and operational approval is strictly <code>false</code>. Propagation uses central gravity + J2 via DOP853; solar radiation pressure and finite burn losses are excluded.
                     </div>
                   </div>
 

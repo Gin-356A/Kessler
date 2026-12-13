@@ -116,6 +116,7 @@ class CollisionJobStatus(str, Enum):
     RUNNING = "running"
     CANCELLING = "cancelling"
     COMPLETED = "completed"
+    INCOMPLETE = "incomplete"
     FAILED = "failed"
     CANCELLED = "cancelled"
     TIMED_OUT = "timed_out"

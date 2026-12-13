@@ -1,5 +1,7 @@
 """Process-local resource admission and immutable per-calculation policy."""
 import functools
+import inspect
+import math
 import json
 import os
 import threading
@@ -13,6 +15,7 @@ from app import config
 from app.services import compute_metrics as metrics
 from app.services.compute_cuda import accelerator, Interrupted, Unavailable
 
+LARGE_SCREEN = 1_000_000_000
 MODES = ("auto", "cpu", "gpu", "hybrid")
 _preferences = Path(config.KESSLER_CACHE_DB_PATH).parent / "compute-mode.json"
 _gate = threading.Condition()
@@ -153,6 +156,8 @@ def mask(*args):
 def coordinated(kind, overload):
     """Never take a second slot during finalist screening or nested optimization."""
     def decorate(func):
+        signature = inspect.signature(func) if kind == "collision" else None
+
         @functools.wraps(func)
         def run(*args, **kwargs):
             global _sequence, _last, _waiting, _reserved
@@ -167,12 +172,19 @@ def coordinated(kind, overload):
                 reserve = int(config.MANEUVER_ENGINE_MEMORY_BUDGET_MB)
                 if kind in ("assess_maneuver_end_to_end", "screen_finalist_secondary_conjunctions"):
                     reserve += int(config.SECONDARY_MAX_MEMORY_MB)
+            job.heavy = False
+            if signature:
+                params = signature.bind(*args, **kwargs).arguments
+                if "pairs" in params:
+                    intervals = math.ceil(params["horizon_hours"] * 3600 / params["step_seconds"])
+                    job.heavy = len(params["pairs"]) * intervals > LARGE_SCREEN
             with _gate:
                 if not background:
                     _waiting += 1
                 try:
                     until = time.monotonic() + config.COLLISION_QUEUE_TIMEOUT_SECONDS
-                    while len(_active) >= config.COMPUTE_JOBS or (background and _waiting):
+                    while (len(_active) >= config.COMPUTE_JOBS or (background and _waiting)
+                           or (job.heavy and _active) or any(j.heavy for j in _active.values())):
                         remaining = until - time.monotonic()
                         if background or remaining <= 0 or job.interrupted():
                             raise overload("Compute capacity busy. Retry later.")

@@ -82,7 +82,7 @@ def simulate_maneuver(request: PublicManeuverSimulateRequest):
     ctx = None
     handle = None
     try:
-        conj, comp = collision_service.resolve_trusted_conjunction_by_id(request.conjunction_event_id)
+        conj, comp = collision_service.resolve_trusted_conjunction_by_id(request.conjunction_event_id, request.dataset_id)
         ctx, _ = maneuver_service.build_simulation_context(
             target_norad_id=request.target_norad_id,
             maneuver_time_utc=request.maneuver_time_utc,
@@ -120,7 +120,7 @@ def simulate_maneuver(request: PublicManeuverSimulateRequest):
 )
 def optimize_maneuver(request: PublicManeuverOptimizeRequest):
     try:
-        conj, comp = collision_service.resolve_trusted_conjunction_by_id(request.conjunction_event_id)
+        conj, comp = collision_service.resolve_trusted_conjunction_by_id(request.conjunction_event_id, request.dataset_id)
         opt_req = OptimizationRequest(
             target_norad_id=request.target_norad_id,
             secondary_norad_id=request.secondary_norad_id,

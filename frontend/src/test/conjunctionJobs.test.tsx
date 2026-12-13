@@ -163,6 +163,18 @@ describe('ConjunctionsView background job workflow', () => {
     );
   });
 
+  it('retrieves incomplete coverage without treating a failed assessment as a replacement', async () => {
+    vi.spyOn(endpoints, 'submitCollisionJob').mockResolvedValueOnce(makeJobStatus({ status: 'incomplete' }));
+    const result = makeScreenResult();
+    result.summary.completeness = 'failed';
+    result.summary.fully_screened_pairs = 0;
+    vi.spyOn(endpoints, 'fetchCollisionJobResult').mockResolvedValueOnce(result);
+    render(<ConjunctionsView />);
+    fireEvent.click(screen.getAllByRole('button', { name: /run screening/i })[0]!);
+    expect(await screen.findByText(/no assessment is available/i)).toBeInTheDocument();
+    expect(mockSetLatestScreening).not.toHaveBeenCalled();
+  });
+
   it('cancels an active screening job cleanly', async () => {
     vi.spyOn(endpoints, 'submitCollisionJob').mockResolvedValueOnce(makeJobStatus({ status: 'running' }));
     vi.spyOn(endpoints, 'fetchCollisionJobStatus').mockResolvedValue(makeJobStatus({ status: 'running' }));

@@ -223,20 +223,21 @@ export function ConjunctionsView({
     setSimulationSourceContext,
   } = useMissionControl();
 
-  const [mode, setMode] = useState<ScreeningMode>('satellites_vs_debris');
+  const [mode, setMode] = useState<ScreeningMode>(latestScreening?.summary.screening_mode ?? 'satellites_vs_debris');
   const [targetNoradInput, setTargetNoradInput] = useState<string>(() =>
-    selectedNoradId ? String(selectedNoradId) : '25544',
+    String(latestScreening?.summary.target_norad_id ?? selectedNoradId ?? 25544),
   );
-  const [horizonHoursInput, setHorizonHoursInput] = useState<string>('24');
+  const [horizonHoursInput, setHorizonHoursInput] = useState<string>(String(latestScreening?.summary.horizon_hours ?? 24));
   const [maxHorizonHours, setMaxHorizonHours] = useState<number>(72);
-  const [thresholdKmInput, setThresholdKmInput] = useState<string>('25');
-  const [coarseStepSeconds, setCoarseStepSeconds] = useState<number>(60);
+  const [thresholdKmInput, setThresholdKmInput] = useState<string>(String(latestScreening?.summary.threshold_km ?? 25));
+  const [coarseStepSeconds, setCoarseStepSeconds] = useState<number>(latestScreening?.summary.coarse_step_seconds ?? 60);
   const [showParameters, setShowParameters] = useState(false);
   const [workflowPhase, setWorkflowPhase] = useState<WorkflowPhase>('IDLE');
   const [isCancelling, setIsCancelling] = useState(false);
   const [activeJob, setActiveJob] = useState<CollisionJobStatusResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [failedResultJobId, setFailedResultJobId] = useState<string | null>(null);
+  const [resultPage, setResultPage] = useState(0);
   const [lastCompletedJobId, setLastCompletedJobId] = useState<string | null>(null);
   const [riskWarningMsg, setRiskWarningMsg] = useState<string | null>(null);
   const [failedRiskIds, setFailedRiskIds] = useState<string[]>([]);
@@ -269,13 +270,13 @@ export function ConjunctionsView({
   const horizonHours = useMemo(() => {
     const n = Number(horizonHoursInput);
     if (!Number.isFinite(n) || horizonHoursInput.trim() === '') return 24;
-    return Math.min(maxHorizonHours, Math.max(1, Math.round(n)));
-  }, [horizonHoursInput, maxHorizonHours]);
+    return n;
+  }, [horizonHoursInput]);
 
   const thresholdKm = useMemo(() => {
     const n = Number(thresholdKmInput);
     if (!Number.isFinite(n) || thresholdKmInput.trim() === '') return 25;
-    return Math.min(100, Math.max(0.1, n));
+    return n;
   }, [thresholdKmInput]);
 
   const events = latestScreening?.events ?? [];
@@ -423,6 +424,11 @@ export function ConjunctionsView({
   const applyCompletedScreening = useCallback(
     async (res: CollisionScreenResponse, runId: number) => {
       if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+      if (res.events.some((event) => event.dataset_id !== res.summary.dataset_id)) {
+        setErrorMsg('Encounter dataset differs from the screening summary. Rerun screening.');
+        setWorkflowPhase('IDLE');
+        return;
+      }
       setLatestScreening(res);
       setDatasetIdentity(res.summary.dataset_id);
       setManeuverableOnly(false);
@@ -441,8 +447,9 @@ export function ConjunctionsView({
   );
 
   const retrieveAndApplyResult = useCallback(
-    async (jobId: string, runId: number) => {
+    async (jobId: string, runId: number, page = 0) => {
       if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+      setErrorMsg(null);
       resultAbortRef.current?.abort();
       const resultController = new AbortController();
       resultAbortRef.current = resultController;
@@ -452,9 +459,18 @@ export function ConjunctionsView({
       setFailedResultJobId(null);
 
       try {
-        const resultRes = await fetchCollisionJobResult(jobId, resultController.signal);
-        if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
+        const resultRes = page === 0
+          ? await fetchCollisionJobResult(jobId, resultController.signal)
+          : await fetchCollisionJobResult(jobId, resultController.signal, page);
+        if (!isMountedRef.current || runId !== activeRunIdRef.current || resultController.signal.aborted) return;
         setActiveJob(null);
+        if (resultRes.summary.completeness === 'failed') {
+          writeStoredActiveJob(null);
+          setWorkflowPhase('FAILED');
+          setErrorMsg('Screening failed. No assessment is available for this request. ' + resultRes.summary.warnings.join(' '));
+          return;
+        }
+        setResultPage(page);
         setLastCompletedJobId(jobId);
         await applyCompletedScreening(resultRes, runId);
       } catch (err) {
@@ -520,7 +536,7 @@ export function ConjunctionsView({
           setActiveJob(statusRes);
           const normalizedStatus = String(statusRes.status ?? '').toLowerCase();
 
-          if (normalizedStatus === 'completed') {
+          if (normalizedStatus === 'completed' || normalizedStatus === 'incomplete') {
             if (handledTerminalRunRef.current === runId) return;
             handledTerminalRunRef.current = runId;
             clearPolling();
@@ -645,6 +661,13 @@ export function ConjunctionsView({
     setFailedRiskIds([]);
     setFailedResultJobId(null);
     setWorkloadRecoverable(null);
+    if (!horizonHoursInput.trim() || !Number.isInteger(Number(horizonHoursInput)) ||
+        horizonHours < 1 || horizonHours > maxHorizonHours || !thresholdKmInput.trim() ||
+        !Number.isFinite(Number(thresholdKmInput)) || thresholdKm < 0.1 || thresholdKm > 100) {
+      setErrorMsg(`Choose a whole horizon from 1 to ${maxHorizonHours} hours and a threshold from 0.1 to 100 km.`);
+      setShowParameters(true);
+      return;
+    }
     const parsedTarget = Number.parseInt(targetNoradInput, 10);
     if (effectiveMode === 'single_vs_all' && (!Number.isFinite(parsedTarget) || parsedTarget <= 0)) {
       setErrorMsg('Enter a valid positive Target NORAD ID for Single vs all screening.');
@@ -686,7 +709,7 @@ export function ConjunctionsView({
       if (!isMountedRef.current || runId !== activeRunIdRef.current) return;
 
       const normalizedStatus = String(job.status ?? '').toLowerCase();
-      if (normalizedStatus === 'completed') {
+      if (normalizedStatus === 'completed' || normalizedStatus === 'incomplete') {
         handledTerminalRunRef.current = runId;
         writeStoredActiveJob({
           jobId: job.job_id,
@@ -717,7 +740,7 @@ export function ConjunctionsView({
         }
         setErrorMsg(
           err.isRateLimited
-            ? `Screening capacity busy (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before re-running.`
+            ? `${err.detail} (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before re-running.`
             : `${err.detail} Open Parameters to adjust inputs and try again.`,
         );
       } else {
@@ -976,6 +999,11 @@ export function ConjunctionsView({
                   ) : null}
                 </div>
                 <div className="flex items-center gap-3 font-mono text-xs text-[#3B4558] tabular-nums">
+                  {['broad_phase', 'propagating', 'refining'].includes(activeJob.progress.stage) &&
+                  activeJob.progress.completed_units != null && activeJob.progress.total_units != null ? (
+                    <span>{activeJob.progress.completed_units}/{activeJob.progress.total_units}{' '}
+                      {activeJob.progress.stage === 'refining' ? 'candidates' : 'coarse intervals'}</span>
+                  ) : null}
                   {activeJob.progress.percent !== null ? (
                     <span>{activeJob.progress.percent.toFixed(0)}%</span>
                   ) : null}
@@ -1081,7 +1109,6 @@ export function ConjunctionsView({
                   step={1}
                   value={horizonHoursInput}
                   onChange={(e) => setHorizonHoursInput(e.target.value)}
-                  onBlur={() => setHorizonHoursInput(String(horizonHours))}
                 />
                 {maxHorizonHours >= 168 ? (
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1116,7 +1143,6 @@ export function ConjunctionsView({
                   step={0.5}
                   value={thresholdKmInput}
                   onChange={(e) => setThresholdKmInput(e.target.value)}
-                  onBlur={() => setThresholdKmInput(String(thresholdKm))}
                 />
               </div>
 
@@ -1144,6 +1170,9 @@ export function ConjunctionsView({
             </div>
           ) : null}
 
+          {summary && (errorMsg || isScreeningActive) ? (
+            <p className="text-xs text-amber-800">Showing the previous assessment while the current request has no result.</p>
+          ) : null}
           {summary ? (
             <div className="flex flex-wrap items-center gap-2.5 text-sm">
               <Badge tone={summary.completeness === 'complete' ? 'mint' : 'amber'}>
@@ -1153,6 +1182,26 @@ export function ConjunctionsView({
                 <Badge tone={maneuverableEvents.length > 0 ? 'mint' : 'amber'}>
                   {maneuverableEvents.length} maneuverable
                 </Badge>
+              ) : null}
+              <span className="text-xs">
+                {summary.screening_mode.replaceAll('_', ' ')} ? {summary.threshold_km} km ? {summary.horizon_hours} h requested at {summary.coarse_step_seconds} s
+                {summary.completeness === 'complete'
+                  ? ` / ${summary.horizon_hours} h fully screened`
+                  : ` / incomplete, ${summary.unexamined_intervals} unexamined pair intervals`}
+              </span>
+              {summary.is_truncated && lastCompletedJobId && summary.retained_events > summary.result_limit ? (
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="ghost" disabled={isRunning || isAssessingRisk || resultPage === 0}
+                    onClick={() => void retrieveAndApplyResult(lastCompletedJobId, activeRunIdRef.current, resultPage - 1)}>
+                    Previous page
+                  </Button>
+                  Page {resultPage + 1} of {Math.ceil(summary.retained_events / summary.result_limit)}
+                  <Button size="sm" variant="ghost"
+                    disabled={isRunning || isAssessingRisk || (resultPage + 1) * summary.result_limit >= summary.retained_events}
+                    onClick={() => void retrieveAndApplyResult(lastCompletedJobId, activeRunIdRef.current, resultPage + 1)}>
+                    Next page
+                  </Button>
+                </div>
               ) : null}
               {summary.is_truncated ? (
                 <Badge tone="amber">
@@ -1594,10 +1643,10 @@ export function ConjunctionsView({
                         tickLine={false}
                       />
                       <ReferenceLine
-                        y={thresholdKm}
+                        y={summary?.threshold_km ?? thresholdKm}
                         stroke="rgba(148, 98, 0, 0.55)"
                         strokeDasharray="4 4"
-                        label={{ value: `${thresholdKm} km threshold`, position: 'insideTopRight', fill: DAYLIGHT.gold, fontSize: 14 }}
+                        label={{ value: `${summary?.threshold_km ?? thresholdKm} km threshold`, position: 'insideTopRight', fill: DAYLIGHT.gold, fontSize: 14 }}
                       />
                       <ZAxis range={[70, 150]} />
                       <Tooltip

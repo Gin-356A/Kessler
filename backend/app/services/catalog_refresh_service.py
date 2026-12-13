@@ -11,7 +11,6 @@ Separates 2-hour CelesTrak polling from high-frequency collision scanning:
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import math
 import threading
@@ -78,26 +77,13 @@ def is_valid_orbital_record(rec: SatelliteRecord) -> bool:
     return True
 
 
-def _record_fingerprint(rec: SatelliteRecord) -> Tuple[Any, ...]:
-    return (
-        rec.norad_cat_id,
-        rec.epoch or "",
-        round(float(rec.mean_motion or 0.0), 10),
-        round(float(rec.eccentricity or 0.0), 10),
-        round(float(rec.inclination or 0.0), 8),
-        round(float(rec.ra_of_asc_node or 0.0), 8),
-        round(float(rec.arg_of_pericenter or 0.0), 8),
-        round(float(rec.mean_anomaly or 0.0), 8),
-    )
+def _record_fingerprint(rec: SatelliteRecord) -> str:
+    return collision_service.compute_dataset_id([rec])
 
 
 def compute_catalog_version(records: Sequence[SatelliteRecord]) -> str:
-    """Compute stable SHA-256 prefix over sorted orbital element fingerprints."""
-    hasher = hashlib.sha256()
-    for rec in sorted(records, key=lambda r: (r.norad_cat_id, r.category.value)):
-        hasher.update(repr(_record_fingerprint(rec)).encode("utf-8"))
-        hasher.update(b"\n")
-    return hasher.hexdigest()[:16]
+    """Version the provider pool before sampling, using the shared orbital identity."""
+    return collision_service.compute_dataset_id(records)
 
 
 def merge_category_records_by_epoch(
@@ -354,7 +340,7 @@ def apply_provider_records(
             )
 
         if total_changed > 0:
-            collision_service.clear_collision_cache()
+            collision_service.invalidate_live_catalog()
             orbit_service.clear_orbit_caches() if hasattr(orbit_service, "clear_orbit_caches") else None
             cb = _on_catalog_changed_callback
             if cb is not None:

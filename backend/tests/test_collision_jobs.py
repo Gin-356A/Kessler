@@ -520,7 +520,7 @@ def test_1000_returned_events_all_ten_risk_batches_and_rejection():
             lambda: collision_router.get_collision_job_status(
                 submitted.job_id, x_kessler_session_id="sess_1k"
             ).status
-            == CollisionJobStatus.COMPLETED,
+            == CollisionJobStatus.INCOMPLETE,
             timeout=10.0,
         )
         screen_res = collision_router.get_collision_job_result(

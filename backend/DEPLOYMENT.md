@@ -20,7 +20,8 @@ The Kessler backend is a standalone FastAPI + Skyfield + SciPy + RAG + AI Flight
 - **SQLite Catalog (`/app/data/kessler_expanded_master.db`):**
   - Mount a persistent EBS volume at `./backend/data:/app/data`.
   - Copy the verified 3,183-record master database (`kessler_expanded_master.db`: `1` ISS, `500` Starlink, `2,682` debris) into `/app/data/`.
-  - Active 2,000-object defaults: `STARLINK_SAMPLE_SIZE=500`, `CATALOG_MAX_OBJECTS=2000`, `CATALOG_SELECTION_STRATEGY=deterministic_nested`, `ORBIT_POSITIONS_MAX_LIMIT=2000`, `COLLISION_MAX_OBJECTS=2000`, `COLLISION_MAX_PAIRS=2000000`, `COLLISION_MAX_COARSE_PAIR_INTERVALS=4500000000`.
+  - The 2,000-object profile uses `STARLINK_SAMPLE_SIZE=500`, `CATALOG_MAX_OBJECTS=2000`, `CATALOG_SELECTION_STRATEGY=deterministic_nested`, `ORBIT_POSITIONS_MAX_LIMIT=2000`, `COLLISION_MAX_OBJECTS=2000` and `COLLISION_MAX_PAIRS=2000000`.
+  - The default ceiling of 20,160,000,000 coarse pair intervals accommodates 2,000 objects over 168 hours at a 60-second step. Memory checks can still reject the job. The default RAM reserve is 1,024 MiB. Existing deployments that explicitly set `COLLISION_MAX_COARSE_PAIR_INTERVALS=4500000000` retain that lower ceiling.
   - If external CelesTrak endpoints return `403`/`500`/`429`, set `KESSLER_OFFLINE_MODE=1` to serve the persisted 2,000-object catalog safely.
 - **NASA RAG & Embedding Models (`/app/knowledge_base`):**
   - Mount persistent volumes for `models/` (~1.21 GB), `processed/` (~5.6 MB), and `chroma/` (~5.6 MB).
@@ -65,7 +66,8 @@ CELESTRAK_DEBRIS_GROUPS=cosmos-2251-debris,fengyun-1c-debris,iridium-33-debris,c
 ORBIT_POSITIONS_MAX_LIMIT=2000
 COLLISION_MAX_OBJECTS=2000
 COLLISION_MAX_PAIRS=2000000
-COLLISION_MAX_COARSE_PAIR_INTERVALS=4500000000
+COLLISION_MAX_COARSE_PAIR_INTERVALS=20160000000
+COLLISION_RAM_HEADROOM_MB=1024
 COLLISION_BG_MAX_HORIZON_HOURS=168
 
 # CORS & Request Limits (restrict strictly to your Vercel HTTPS origin)

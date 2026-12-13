@@ -180,6 +180,7 @@ class PublicManeuverSimulateRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     conjunction_event_id: str
+    dataset_id: Optional[str] = None
     target_norad_id: int = Field(..., gt=0)
     maneuver_time_utc: datetime
     horizon_hours: float = Field(24.0, gt=0.0, le=72.0)
@@ -193,6 +194,7 @@ class PublicManeuverOptimizeRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     conjunction_event_id: str
+    dataset_id: Optional[str] = None
     target_norad_id: int = Field(..., gt=0)
     secondary_norad_id: int = Field(..., gt=0)
     burn_window_start_utc: datetime
@@ -241,6 +243,7 @@ class SearchEvidence(BaseModel):
 
 
 class PublicManeuverOptimizeResponse(BaseModel):
+    dataset_id: str
     search_evidence: Optional[SearchEvidence] = None
     model_config = ConfigDict(frozen=True)
 
@@ -270,6 +273,7 @@ class FinalManeuverAssessmentRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     conjunction_event_id: str
+    dataset_id: Optional[str] = None
     target_norad_id: int = Field(..., gt=0)
     secondary_norad_id: int = Field(..., gt=0)
     burn_window_start_utc: datetime

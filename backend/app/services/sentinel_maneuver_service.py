@@ -136,9 +136,24 @@ def test_manual_maneuver(
             f"Debris object NORAD {target_id} cannot execute propulsive maneuvers."
         )
 
-    satellite_service.load_persisted_cache()
+    if (req.event_id, req.dataset_id) != (conjunction.event_id, conjunction.dataset_id):
+        raise SentinelManeuverValidationError("Encounter does not match requested dataset.")
     if catalog_records is None:
-        all_recs, _, _ = satellite_service.get_all_satellites()
+        try:
+            evidence, lease = collision_service.acquire_trusted_conjunction_evidence(conjunction)
+        except (ValueError, collision_service.TrustedEvidenceCapacityError) as exc:
+            raise SentinelManeuverValidationError(
+                "Original encounter unavailable. Rerun screening.", status_code=410
+            ) from exc
+        try:
+            snapshot = collision_service.get_catalog_snapshot(evidence.dataset_id, evidence.metadata_digest)
+            if snapshot is None:
+                raise SentinelManeuverValidationError(
+                    "Original orbital snapshot expired. Rerun screening.", status_code=410
+                )
+            all_recs = snapshot.materialize_records()
+        finally:
+            collision_service.release_trusted_evidence_lease(lease)
     else:
         all_recs = catalog_records
     rec_map = {r.norad_cat_id: r for r in all_recs}

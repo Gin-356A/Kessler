@@ -137,15 +137,12 @@ def test_trusted_conjunction_import_and_lifecycle(monkeypatch):
     from app.models.satellite import DataSourceStatus
 
     monkeypatch.setattr(satellite_service, "get_dataset_cache_token", lambda: "test-sim-token")
+    groups = {r.category: [] for r in records}
+    for record in records:
+        groups[record.category].append(record)
     monkeypatch.setattr(
-        satellite_service,
-        "get_all_satellites",
-        lambda: (records, [], DataSourceStatus.PERSISTED),
-    )
-    monkeypatch.setattr(
-        satellite_service,
-        "get_data_source_status",
-        lambda: DataSourceStatus.PERSISTED,
+        satellite_service, "capture_dataset_snapshot_with_token",
+        lambda: (groups, {}, {c: DataSourceStatus.PERSISTED for c in groups}, True, "test-sim-token"),
     )
 
     screen_resp = collision_service.screen_collisions(

@@ -347,6 +347,7 @@ export type CollisionJobStatus =
   | 'running'
   | 'cancelling'
   | 'completed'
+  | 'incomplete'
   | 'failed'
   | 'cancelled'
   | 'timed_out'
@@ -626,6 +627,7 @@ export interface SearchEvidence {
 }
 
 export interface FinalManeuverAssessmentRequest {
+  dataset_id?: string;
   permitted_directions?: string[] | null;
   lead_time_seconds?: number;
   conjunction_event_id: string;
@@ -739,6 +741,7 @@ export interface PublicFinalistSummary {
 }
 
 export interface PublicManeuverOptimizeRequest {
+  dataset_id?: string;
   permitted_directions?: string[] | null;
   conjunction_event_id: string;
   target_norad_id: number;
@@ -758,6 +761,7 @@ export interface PublicManeuverOptimizeRequest {
 }
 
 export interface PublicManeuverOptimizeResponse {
+  dataset_id?: string;
   search_evidence?: SearchEvidence | null;
   result_id: string;
   optimization_id: string;
@@ -780,6 +784,7 @@ export interface PublicManeuverOptimizeResponse {
 }
 
 export interface PublicManeuverSimulateRequest {
+  dataset_id?: string;
   conjunction_event_id: string;
   target_norad_id: number;
   maneuver_time_utc: string;

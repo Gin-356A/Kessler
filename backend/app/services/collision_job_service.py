@@ -21,6 +21,7 @@ from app.config import (
     ORBIT_MAX_SAMPLES_PER_OBJECT,
 )
 from app.models.collision import (
+    ConjunctionEvent,
     CollisionJobError,
     CollisionJobProgress,
     CollisionJobStatus,
@@ -40,6 +41,7 @@ logger = logging.getLogger("kessler.collision_jobs")
 
 _TERMINAL_STATES = frozenset({
     CollisionJobStatus.COMPLETED,
+    CollisionJobStatus.INCOMPLETE,
     CollisionJobStatus.FAILED,
     CollisionJobStatus.CANCELLED,
     CollisionJobStatus.TIMED_OUT,
@@ -50,8 +52,8 @@ _STAGE_PROGRESS_BANDS: Dict[str, Tuple[float, float]] = {
     "queued": (0.0, 0.0),
     "preparing_dataset": (0.0, 5.0),
     "selecting_pairs": (5.0, 8.0),
-    "propagating": (8.0, 35.0),
-    "broad_phase": (35.0, 60.0),
+    "propagating": (8.0, 60.0),
+    "broad_phase": (8.0, 60.0),
     "refining": (60.0, 95.0),
     "deduplicating": (95.0, 98.0),
     "preparing_results": (98.0, 99.5),
@@ -105,6 +107,7 @@ class _ManagedJob:
     summary: Optional[ScreeningSummary] = None
     result_response: Optional[CollisionScreenResponse] = None
     retained_evidence_records: List[SatelliteRecord] = field(default_factory=list)
+    pages: List[bytes] = field(default_factory=list)
     estimated_result_bytes: int = 0
     diagnostics: Optional[Dict[str, Any]] = None
     error: Optional[CollisionJobError] = None
@@ -176,7 +179,7 @@ def _estimate_snapshot_bytes(records_by_cat: Dict[SatelliteCategory, List[Satell
 
 
 def _estimate_result_bytes(res: CollisionScreenResponse) -> int:
-    return 4096 + len(res.events) * 1536
+    return 4096 + len(res.events) * 8192
 
 
 class ScreeningJobManager:
@@ -283,7 +286,9 @@ class ScreeningJobManager:
             job.summary = summary
         if result_response is not None:
             job.result_response = result_response
-            job.estimated_result_bytes = _estimate_result_bytes(result_response)
+            job.estimated_result_bytes = (_estimate_result_bytes(result_response)
+                                          + 4096 * len(job.retained_evidence_records)
+                                          + sum(len(page) + 64 for page in job.pages))
         if diagnostics is not None:
             job.diagnostics = diagnostics
         if error is not None:
@@ -416,11 +421,11 @@ class ScreeningJobManager:
             )
         )
         collision_service._compute_window_and_memory_budget(
-            n_sel, est_pairs, len(coarse_times), sum(r.imported for r in selected_preview)
+            n_sel, est_pairs, len(coarse_times), sum(r.imported for r in selected_preview),
+            timeout_seconds=COLLISION_BG_JOB_TIMEOUT_SECONDS, threshold_km=req.threshold_km,
         )
-        dataset_id = collision_service._compute_dataset_id(selected_preview)
-        metadata_digest = collision_service._build_metadata_digest(
-            origins_by_cat, snapshot_warnings, data_status, missing_required_cat, selected_preview
+        dataset_id, metadata_digest, _ = collision_service.catalog_identity(
+            records_by_cat, warnings_by_cat, origins_by_cat, offline_mode
         )
         del selected_preview
 
@@ -431,6 +436,7 @@ class ScreeningJobManager:
             dataset_id,
             metadata_digest,
             cfg_sig,
+            eval_ref_time,
             req.mode.value,
             start_utc,
             req.horizon_hours,
@@ -455,12 +461,14 @@ class ScreeningJobManager:
                 if existing.status in {CollisionJobStatus.QUEUED, CollisionJobStatus.RUNNING}:
                     existing.consumer_count += 1
                     return self._build_status_response_locked(existing, deduplicated=True), 202
-                if existing.status == CollisionJobStatus.COMPLETED:
+                if existing.status == CollisionJobStatus.COMPLETED and collision_service.get_catalog_snapshot(dataset_id, metadata_digest):
                     return self._build_status_response_locked(existing, deduplicated=True), 200
 
             # Also check completed jobs matching dedup_key
             for existing in reversed(list(self._jobs.values())):
-                if existing.dedup_key == dedup_key and existing.status == CollisionJobStatus.COMPLETED:
+                if (existing.dedup_key == dedup_key and existing.status == CollisionJobStatus.COMPLETED
+                        and existing.summary and existing.summary.completeness == ScreeningCompleteness.COMPLETE
+                        and (not existing.summary.returned_events or collision_service.get_catalog_snapshot(dataset_id, metadata_digest))):
                     return self._build_status_response_locked(existing, deduplicated=True), 200
 
             if len(self._queue) >= COLLISION_BG_MAX_QUEUED_JOBS:
@@ -650,6 +658,28 @@ class ScreeningJobManager:
             if composite_cancel.is_set():
                 raise InterruptedError("Screening cancelled before computation.")
 
+            pages = []
+            page_size = min(job.request.limit, collision_service.COLLISION_MAX_STORED_EVENTS)
+
+            def archive(events):
+                # Only the first page stays hydrated. Charge every subsequent
+                # page to the same byte budget used by the job eviction policy.
+                size = page_size
+                remaining = (int(COLLISION_BG_MAX_RESULT_MEMORY_MB * 1048576)
+                             - 4096 * (1 + len(selected)) - 8192 * min(size, len(events)))
+                if remaining < 0:
+                    raise ScreeningOverloadError("Insufficient job result memory. Reduce the result page size.")
+                for start in range(size, len(events), size):
+                    if composite_cancel.is_set() or time.monotonic() >= exec_deadline:
+                        pages.clear()
+                        return 0
+                    page = b"\n".join(ev.model_dump_json().encode() for ev in events[start:start + size])
+                    remaining -= len(page) + 64
+                    if remaining < 0:
+                        raise ScreeningOverloadError("Job result storage exhausted. Narrow the catalog or horizon.")
+                    pages.append(page)
+                return max(0, len(events) - size)
+
             res = collision_service._run_screening_core(
                 job.request.mode,
                 job.start_utc,
@@ -675,8 +705,11 @@ class ScreeningJobManager:
                 timeout_seconds=COLLISION_BG_JOB_TIMEOUT_SECONDS,
                 progress_callback=_on_progress,
                 diag_out=diag_out,
+                archive_results=archive,
+                metadata_digest=job.metadata_digest,
             )
-            summary, events, is_complete = res
+            summary, events, _ = res
+            is_complete = summary.completeness == ScreeningCompleteness.COMPLETE
 
             if time.monotonic() > exec_deadline:
                 job.timed_out_flag.set()
@@ -684,14 +717,21 @@ class ScreeningJobManager:
             formatted: Optional[CollisionScreenResponse] = None
             retained_records: List[SatelliteRecord] = []
             if not job.timed_out_flag.is_set() and not job.cancel_event.is_set() and not collision_service._shutdown_flag.is_set():
+                if events:
+                    ds, digest, catalog = collision_service.catalog_identity(
+                        records_by_cat, warnings_by_cat, job.origins_by_cat, job.offline_mode
+                    )
+                    if (ds, digest) != (job.dataset_id, job.metadata_digest):
+                        raise InvalidParametersError("Queued catalog identity changed during screening.")
+                    collision_service.retain_catalog(ds, digest, catalog)
                 formatted = collision_service._format_response_from_cached(
-                    summary, events, job.request.limit, job.eval_ref_time, served_from_cache=False
+                    summary, events, page_size, job.eval_ref_time, served_from_cache=False
                 )
                 needed_norads = set()
                 for ev in formatted.events:
                     needed_norads.add(ev.object_a.norad_cat_id)
                     needed_norads.add(ev.object_b.norad_cat_id)
-                retained_records = [r for r in selected if r.norad_cat_id in needed_norads]
+                retained_records = selected if pages else [r for r in selected if r.norad_cat_id in needed_norads]
                 # Register trusted evidence BEFORE publishing COMPLETED so risk/maneuver requests never race
                 collision_service._register_trusted_screening_evidence(
                     events,
@@ -705,7 +745,7 @@ class ScreeningJobManager:
 
             # Atomic terminalization + conditional publication
             with self._lock:
-                if job.timed_out_flag.is_set():
+                if job.timed_out_flag.is_set() or time.monotonic() >= exec_deadline:
                     self._finalize_terminal_locked(
                         job,
                         CollisionJobStatus.TIMED_OUT,
@@ -756,18 +796,19 @@ class ScreeningJobManager:
                     return
 
                 assert formatted is not None
+                job.pages = pages
                 job.retained_evidence_records = retained_records
                 self._finalize_terminal_locked(
                     job,
-                    CollisionJobStatus.COMPLETED,
-                    stage="completed",
+                    CollisionJobStatus.COMPLETED if is_complete else CollisionJobStatus.INCOMPLETE,
+                    stage="completed" if is_complete else "incomplete",
                     summary=formatted.summary,
                     result_response=formatted,
                     diagnostics=diag_out or None,
                 )
 
             logger.info(
-                "Background screening job completed: job_id=%s dataset_id=%s mode=%s horizon_h=%s step_s=%s "
+                "Background screening job finished: job_id=%s dataset_id=%s mode=%s horizon_h=%s step_s=%s "
                 "threshold_km=%s duration_s=%.3f completeness=%s reasons=%s exhausted_budgets=%s "
                 "invalid_coarse=%s invalid_refine=%s affected_objects=%s candidates=%s refine_evals=%s "
                 "detected=%d retained=%d returned=%d",
@@ -790,19 +831,10 @@ class ScreeningJobManager:
                 summary.retained_events,
                 summary.returned_events,
             )
-        except InterruptedError:
-            with self._lock:
-                self._finalize_terminal_locked(
-                    job,
-                    CollisionJobStatus.CANCELLED,
-                    stage="cancelled",
-                    diagnostics=diag_out or None,
-                    error=CollisionJobError(code="cancelled", message="Screening job was cancelled.", status_code=499),
-                )
         except BaseException as exc:
             logger.warning("Background screening job %s failed: %s", job.job_id, exc)
             with self._lock:
-                if job.timed_out_flag.is_set():
+                if job.timed_out_flag.is_set() or time.monotonic() >= exec_deadline:
                     self._finalize_terminal_locked(
                         job,
                         CollisionJobStatus.TIMED_OUT,
@@ -814,7 +846,7 @@ class ScreeningJobManager:
                             status_code=504,
                         ),
                     )
-                elif job.cancel_event.is_set() or collision_service._shutdown_flag.is_set():
+                elif isinstance(exc, InterruptedError) or job.cancel_event.is_set() or collision_service._shutdown_flag.is_set():
                     self._finalize_terminal_locked(
                         job,
                         CollisionJobStatus.CANCELLED,
@@ -830,8 +862,9 @@ class ScreeningJobManager:
                         diagnostics=diag_out or None,
                         error=CollisionJobError(
                             code="screening_failed",
-                            message=str(exc),
-                            status_code=500,
+                            message=("Allocation failed. Free memory or narrow the catalog." if isinstance(exc, MemoryError)
+                                     else str(exc)),
+                            status_code=429 if isinstance(exc, (MemoryError, ScreeningOverloadError)) else 500,
                         ),
                     )
         finally:
@@ -886,13 +919,16 @@ class ScreeningJobManager:
             job.updated_at_utc = datetime.now(timezone.utc)
             return self._build_status_response_locked(job)
 
-    def get_result(self, job_id: str, session_id: Optional[str] = None) -> CollisionScreenResponse:
+    def get_result(self, job_id: str, session_id: Optional[str] = None, page: int = 0) -> CollisionScreenResponse:
         rehydrate_payload: Optional[Tuple[CollisionScreenResponse, List[SatelliteRecord], str, str, ScreeningCompleteness, datetime]] = None
         with self._lock:
             job = self._get_job_locked(job_id, session_id)
             if job.status in {CollisionJobStatus.QUEUED, CollisionJobStatus.RUNNING, CollisionJobStatus.CANCELLING}:
                 raise JobNotReadyError(f"Screening job '{job_id}' is not finished (status={job.status.value}).")
-            if job.status == CollisionJobStatus.COMPLETED and job.result_response is not None:
+            if job.status in (CollisionJobStatus.COMPLETED, CollisionJobStatus.INCOMPLETE) and job.result_response is not None:
+                if page < 0 or page > len(job.pages):
+                    raise InvalidParametersError("Result page outside retained screening range.")
+                data = job.pages[page - 1] if page else None
                 if job.retained_evidence_records and job.result_response.events:
                     rehydrate_payload = (
                         job.result_response,
@@ -910,6 +946,10 @@ class ScreeningJobManager:
                 raise JobTerminalError(500, "job_unavailable", f"Screening job '{job_id}' ended in state {job.status.value}.")
 
         resp, recs, ds_id, meta_dig, comp, ref_time = rehydrate_payload
+        if data is not None:
+            events = [ConjunctionEvent.model_validate_json(line) for line in data.splitlines()]
+            summary = resp.summary.model_copy(update={"returned_events": len(events)})
+            resp = CollisionScreenResponse(summary=summary, events=events)
         collision_service._register_trusted_screening_evidence(
             resp.events,
             recs,

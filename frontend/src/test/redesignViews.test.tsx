@@ -556,6 +556,43 @@ describe('Kessler product-wide redesign verification', () => {
     });
   });
 
+  it('binds the selected satellite pair and offers rescreening after snapshot expiry', async () => {
+    const event = SAMPLE_SCREENING.events[0]!;
+    const pair: CollisionScreenResponse = {
+      summary: { ...SAMPLE_SCREENING.summary, screening_mode: 'satellites_vs_satellites',
+        horizon_hours: 24, threshold_km: 25, coarse_step_seconds: 60 },
+      events: [{ ...event, object_b: { ...event.object_b, category: 'starlink' } }],
+    };
+    const sent: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/maneuvers/optimize') {
+        sent.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ detail: 'Original snapshot expired' }), { status: 410 });
+      }
+      return new Response('{}', { status: 404 });
+    }));
+    function Harness() {
+      const ctx = useMissionControl();
+      return <>
+        <button onClick={() => { ctx.setLatestScreening(pair); ctx.setActiveTab('conjunctions'); }}>Load pair</button>
+        <button onClick={() => ctx.setDatasetIdentity('new-live-catalog')}>Refresh catalog</button>
+        {ctx.activeTab === 'maneuvers' ? <ManeuversView /> : <ConjunctionsView satellites={[SAMPLE_RECORD]} />}
+      </>;
+    }
+    renderWithProvider(<Harness />);
+    fireEvent.click(screen.getByText('Load pair'));
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Plan maneuver' }))[0]!);
+    fireEvent.click(screen.getByText('Refresh catalog'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Compute Pareto frontier' }));
+    await waitFor(() => expect(sent).toEqual([expect.objectContaining({
+      dataset_id: event.dataset_id, conjunction_event_id: event.event_id,
+      target_norad_id: event.object_a.norad_cat_id, secondary_norad_id: event.object_b.norad_cat_id,
+    })]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Rerun Screening' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Parameters' }));
+    expect(screen.getByLabelText('Screening mode')).toHaveValue('satellites_vs_satellites');
+  });
+
   it('renders ManeuversView outcome matrix, DOP853 single-burn simulation, and physics envelope', async () => {
     const assessmentResp: FinalManeuverAssessmentResponse = {
       result_id: 'res-9999',

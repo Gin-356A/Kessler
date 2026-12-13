@@ -266,10 +266,10 @@ export function cancelCollisionJob(jobId: string, signal?: AbortSignal) {
   );
 }
 
-export function fetchCollisionJobResult(jobId: string, signal?: AbortSignal) {
+export function fetchCollisionJobResult(jobId: string, signal?: AbortSignal, page = 0) {
   const sessionId = getCollisionClientSessionId();
   return apiFetchJson<CollisionScreenResponse>(
-    `/api/collisions/jobs/${encodeURIComponent(jobId)}/result`,
+    `/api/collisions/jobs/${encodeURIComponent(jobId)}/result${page ? `?page=${page}` : ''}`,
     {
       headers: { 'X-Kessler-Session-Id': sessionId },
       signal,

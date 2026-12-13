@@ -78,7 +78,10 @@ export function ManeuversView() {
     (e) => e.object_a.category !== 'debris' || e.object_b.category !== 'debris',
   );
   const activeEvent: ConjunctionEvent | undefined =
-    events.find((e) => e.event_id === conjunctionContext.eventId) ?? firstManeuverableEvent ?? events[0];
+    conjunctionContext.eventId
+      ? events.find((e) => e.event_id === conjunctionContext.eventId &&
+          e.dataset_id === conjunctionContext.datasetId && e.dataset_id === latestScreening?.summary.dataset_id)
+      : firstManeuverableEvent ?? events[0];
 
   const nonDebrisCandidates = activeEvent
     ? [activeEvent.object_a, activeEvent.object_b].filter((o) => o.category !== 'debris')
@@ -87,12 +90,17 @@ export function ManeuversView() {
   const [targetNoradId, setTargetNoradId] = useState<number | null>(
     conjunctionContext.primaryNoradId ?? nonDebrisCandidates[0]?.norad_cat_id ?? null,
   );
-  const latestManeuverAssessment = storedManeuverAssessment?.conjunction_event_id === activeEvent?.event_id &&
+  const selection = useRef(0);
+  useEffect(() => {
+    const generation = ++selection.current;
+    return () => { if (selection.current === generation) selection.current++; };
+  }, [latestScreening, activeEvent?.event_id, targetNoradId]);
+  const latestManeuverAssessment = storedManeuverAssessment?.dataset_id === activeEvent?.dataset_id && storedManeuverAssessment?.conjunction_event_id === activeEvent?.event_id &&
     (!storedManeuverAssessment?.search_evidence || storedManeuverAssessment.search_evidence.requested.target_norad_id === targetNoradId)
     ? storedManeuverAssessment : null;
-  const latestOptimization = storedOptimization?.search_evidence?.requested.conjunction_event_id === activeEvent?.event_id &&
+  const latestOptimization = storedOptimization?.dataset_id === activeEvent?.dataset_id && storedOptimization?.search_evidence?.requested.conjunction_event_id === activeEvent?.event_id &&
     storedOptimization?.search_evidence?.requested.target_norad_id === targetNoradId ? storedOptimization : null;
-  const latestManeuverSimulation = storedManeuverSimulation?.conjunction_event_id === activeEvent?.event_id &&
+  const latestManeuverSimulation = storedManeuverSimulation?.dataset_id === activeEvent?.dataset_id && storedManeuverSimulation?.conjunction_event_id === activeEvent?.event_id &&
     storedManeuverSimulation?.target_norad_id === targetNoradId ? storedManeuverSimulation : null;
   const result = latestOptimization ?? latestManeuverAssessment;
   const evidence = result?.search_evidence;
@@ -141,6 +149,8 @@ export function ManeuversView() {
   const [showEnvelopeNotice, setShowEnvelopeNotice] = useState(false);
 
   useEffect(() => {
+    setExpiredResultNotice(null);
+    setErrorMsg(null);
     if (!activeEvent) return;
     const validTarget =
       [activeEvent.object_a, activeEvent.object_b].find(
@@ -191,9 +201,10 @@ export function ManeuversView() {
     horizonH: number,
     dv: { radial_m_s: number; along_track_m_s: number; cross_track_m_s: number },
   ) => {
+    const generation = selection.current;
     try {
       const sim = await simulateManeuver({
-        conjunction_event_id: eventId,
+        conjunction_event_id: eventId, dataset_id: activeEvent?.dataset_id,
         target_norad_id: noradId,
         maneuver_time_utc: burnIso,
         horizon_hours: horizonH,
@@ -202,8 +213,11 @@ export function ManeuversView() {
         evaluation_reference_time_utc: latestScreening?.summary.evaluation_reference_time_utc ?? null,
         output_step_seconds: 60,
       });
+      if (generation !== selection.current) return;
+      if (sim.dataset_id !== activeEvent?.dataset_id) throw new Error("Unexpected maneuver dataset. Rerun screening.");
       setLatestManeuverSimulation(sim);
     } catch {
+      if (generation !== selection.current) return;
       setErrorMsg('Search finished. Trajectory preview unavailable for this burn.');
     }
   };
@@ -218,9 +232,9 @@ export function ManeuversView() {
         setErrorMsg('Invalid search parameters. ' + err.detail);
         return;
       }
-      if (err.isGone || err.status === 410) {
+      if (err.isGone || err.status === 410 || err.status === 404) {
         setExpiredResultNotice(
-          'Previous maneuver or conjunction result expired (HTTP 410 after server cache lease). Re-run conjunction screening or click Re-run assessment below.',
+          'The original encounter or orbital snapshot is unavailable or expired. Rerun screening and select the encounter again.',
         );
         return;
       }
@@ -268,16 +282,19 @@ export function ManeuversView() {
     setExpiredResultNotice(null);
     const setPending = optimize ? setIsOptimizing : setIsAssessing;
     setPending(true);
+    const generation = selection.current;
     try {
       const payload = {
         ...params, permitted_directions: requested?.permitted_directions,
         lead_time_seconds: requested?.lead_time_seconds,
-        conjunction_event_id: activeEvent.event_id, target_norad_id: targetNoradId,
+        conjunction_event_id: activeEvent.event_id, dataset_id: activeEvent.dataset_id, target_norad_id: targetNoradId,
         secondary_norad_id: secondaryObj.norad_cat_id, max_wall_clock_seconds: 25,
         evaluation_reference_time_utc: latestScreening?.summary.evaluation_reference_time_utc ?? null,
       };
       if (optimize) {
         const opt = await optimizeManeuver(payload);
+        if (generation !== selection.current) return;
+        if (opt.dataset_id !== activeEvent?.dataset_id) throw new Error("Unexpected maneuver dataset. Rerun screening.");
         if (!opt.search_evidence && opt.status === 'failed') {
           setErrorMsg('Optimization failed. ' + opt.warnings.join(' '));
           return;
@@ -295,6 +312,8 @@ export function ManeuversView() {
         return;
       }
       const res = await assessManeuver(payload);
+      if (generation !== selection.current) return;
+      if (res.dataset_id !== activeEvent?.dataset_id) throw new Error("Unexpected maneuver dataset. Rerun screening.");
       if (!res.search_evidence && res.optimization_status === 'failed') {
         setErrorMsg('Assessment failed. ' + res.warnings.join(' '));
         return;
@@ -324,6 +343,7 @@ export function ManeuversView() {
         );
       }
     } catch (err) {
+      if (generation !== selection.current) return;
       handleApiError(err, 'Maneuver assessment failed. Check inputs and backend connection.');
     } finally {
       setPending(false);
@@ -348,9 +368,10 @@ export function ManeuversView() {
     setErrorMsg(null);
     setExpiredResultNotice(null);
     setIsSimulating(true);
+    const generation = selection.current;
     try {
       const res = await simulateManeuver({
-        conjunction_event_id: activeEvent.event_id,
+        conjunction_event_id: activeEvent.event_id, dataset_id: activeEvent.dataset_id,
         target_norad_id: targetNoradId,
         maneuver_time_utc: burnStartIso,
         horizon_hours: evalHorizonHours,
@@ -363,8 +384,11 @@ export function ManeuversView() {
         evaluation_reference_time_utc: latestScreening?.summary.evaluation_reference_time_utc ?? null,
         output_step_seconds: 60,
       });
+      if (generation !== selection.current) return;
+      if (res.dataset_id !== activeEvent?.dataset_id) throw new Error("Unexpected maneuver dataset. Rerun screening.");
       setLatestManeuverSimulation(res);
     } catch (err) {
+      if (generation !== selection.current) return;
       handleApiError(err, 'Maneuver trajectory simulation failed.');
     } finally {
       setIsSimulating(false);
@@ -405,6 +429,7 @@ export function ManeuversView() {
 
   const handleFindSpacecraftConjunctions = async () => {
     setErrorMsg(null);
+    const generation = selection.current;
     setIsRescreeningSpacecraft(true);
     try {
       const startIso =
@@ -440,6 +465,7 @@ export function ManeuversView() {
           (e) => e.object_a.category !== 'debris' || e.object_b.category !== 'debris',
         );
       }
+      if (generation !== selection.current) return;
       setLatestScreening(res);
       setDatasetIdentity(res.summary.dataset_id);
       if (nextEv) {
@@ -448,7 +474,7 @@ export function ManeuversView() {
         setErrorMsg('No active spacecraft vs debris close approaches found within 50 km across 72 h. Open Conjunctions to widen threshold.');
       }
     } catch (err) {
-      handleApiError(err, 'Failed screening active spacecraft conjunctions.');
+      if (generation === selection.current) handleApiError(err, 'Failed screening active spacecraft conjunctions.');
     } finally {
       setIsRescreeningSpacecraft(false);
     }
@@ -530,7 +556,7 @@ export function ManeuversView() {
             <Orbit className="h-6 w-6" aria-hidden="true" />
           </div>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#0B1220]">
-            Bind a conjunction encounter first
+            {conjunctionContext.eventId ? "Selected encounter unavailable" : "Bind a conjunction encounter first"}
           </h1>
           <p className="text-base leading-relaxed text-[#3B4558]">
             Run a close-approach sweep in Conjunctions to select an encounter pair for DOP853 burn optimization and secondary catalog screening.
@@ -544,7 +570,7 @@ export function ManeuversView() {
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
             >
-              Open conjunction screening
+              {conjunctionContext.eventId ? "Rerun Screening" : "Open conjunction screening"}
             </Button>
             <Button
               variant="default"
@@ -966,6 +992,7 @@ export function ManeuversView() {
                 className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#946200]/30 bg-[#FEF7E6] px-6 py-4 text-base text-[#946200]"
               >
                 <span>{expiredResultNotice}</span>
+                <Button size="sm" onClick={() => setActiveTab('conjunctions')}>Rerun Screening</Button>
                 <Button size="sm" variant="warning" onClick={handleRunAssessment} disabled={busy}>
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                   <span>Re-run assessment</span>

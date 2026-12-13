@@ -119,8 +119,8 @@ export function FlightDirectorView({
   const [kbResult, setKbResult] = useState<KnowledgeRetrievalResponse | null>(null);
 
   const llmModelName = aiStatus?.llm.model_id ?? aiStatus?.llm.model ?? 'Configured';
-  const activeEventCount =
-    latestScreening?.summary.returned_events ?? collisionSummary?.summary?.returned_events ?? 0;
+  const assessment = latestScreening?.summary ?? collisionSummary?.summary;
+  const activeEventCount = assessment?.total_events_detected ?? assessment?.returned_events ?? 0;
 
   const ensureSession = async (): Promise<{ sessionId: string; contextVersion: number }> => {
     if (flightDirectorContext.sessionId && flightDirectorContext.contextVersion) {
@@ -152,6 +152,8 @@ export function FlightDirectorView({
       let session = await ensureSession();
       setProgressStage('computing');
       const activeSimId = simulationAiContext?.scenarioId ?? latestSimulationScenario?.scenario_id ?? null;
+      const boundDataset = bindConjunction && conjunctionContext.eventId ? conjunctionContext.datasetId
+        : bindManeuver && maneuverLink.resultId ? maneuverLink.datasetId : datasetIdentity;
       const buildReq = (sessId: string, ver: number) => ({
         user_query: q,
         session_id: sessId,
@@ -161,7 +163,7 @@ export function FlightDirectorView({
           ? { explicit_conjunction_event_id: conjunctionContext.eventId }
           : {}),
         ...(bindManeuver && maneuverLink.resultId ? { explicit_maneuver_result_ids: [maneuverLink.resultId] } : {}),
-        ...(datasetIdentity ? { explicit_dataset_id: datasetIdentity } : {}),
+        ...(boundDataset ? { explicit_dataset_id: boundDataset } : {}),
         ...(activeSimId
           ? {
               simulation_scenario_id: activeSimId,
@@ -380,7 +382,9 @@ export function FlightDirectorView({
               <div>
                 <div className="text-sm text-[#3B4558]">Screening state</div>
                 <div className="mt-0.5 font-semibold text-[#946200] tabular-nums">
-                  {activeEventCount > 0 ? `${activeEventCount} encounters` : collisionSummary?.has_completed_screening ? '0 crossings' : 'No sweep yet'}
+                  {assessment && assessment.completeness !== 'complete' ? 'Incomplete screening' :
+                    assessment?.is_truncated ? `${assessment.returned_events} of ${activeEventCount} encounters loaded` :
+                    activeEventCount > 0 ? `${activeEventCount} encounters` : collisionSummary?.has_completed_screening ? '0 crossings' : 'No sweep yet'}
                 </div>
               </div>
               <Button variant="ghost" onClick={() => setActiveTab('conjunctions')}>

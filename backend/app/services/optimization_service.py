@@ -663,49 +663,12 @@ def optimize_avoidance_maneuver(
             post_tca_observation_hours=post_tca_hours,
         )
         created_contexts.append(canonical_ctx)
-        if collision_service.get_catalog_snapshot(canonical_ctx.dataset_id, canonical_ctx.dataset_metadata_digest) is None:
-            from app.services import satellite_service
-            from app.models.satellite import SatelliteCategory
-
-            rec_by_cat, w_by_cat, o_by_cat, off_m, _ = satellite_service.capture_dataset_snapshot_with_token()
-            all_d: Dict[int, SatelliteRecord] = {}
-            for c_cat in SatelliteCategory:
-                for r in rec_by_cat.get(c_cat, []):
-                    if r.norad_cat_id not in all_d:
-                        all_d[r.norad_cat_id] = r
-            sel_all = sorted(all_d.values(), key=lambda x: (x.norad_cat_id, x.category.value))
-            if collision_service.compute_dataset_id(sel_all) != canonical_ctx.dataset_id:
-                raise InvalidParametersError("Dataset changed while capturing bound catalog snapshot.")
-            snap_w = []
-            for c_cat in SatelliteCategory:
-                for w in w_by_cat.get(c_cat, []):
-                    if w not in snap_w:
-                        snap_w.append(w)
-            used_o = [o_by_cat.get(c_cat, satellite_service.DataSourceStatus.UNAVAILABLE) for c_cat in SatelliteCategory if rec_by_cat.get(c_cat)]
-            d_stat = satellite_service.DataSourceStatus.UNAVAILABLE
-            for p_stat in (
-                satellite_service.DataSourceStatus.DEMONSTRATION,
-                satellite_service.DataSourceStatus.STALE,
-                satellite_service.DataSourceStatus.PERSISTED,
-                satellite_service.DataSourceStatus.LIVE,
-            ):
-                if p_stat in used_o:
-                    d_stat = p_stat
-                    break
-            miss_c = any(not rec_by_cat.get(c_cat) for c_cat in satellite_service._cache)
-            _, _, opt_snap_lease = collision_service.register_catalog_snapshot(
-                canonical_ctx.dataset_id,
-                canonical_ctx.dataset_metadata_digest,
-                sel_all,
-                d_stat,
-                miss_c,
-                off_m,
-                snap_w,
-            )
-        else:
+        try:
             opt_snap_lease = collision_service.acquire_catalog_snapshot_lease(
                 canonical_ctx.dataset_id, canonical_ctx.dataset_metadata_digest
             )
+        except (ValueError, RuntimeError) as exc:
+            raise InvalidParametersError(f"Cannot pin original snapshot: {exc}. Rerun screening.") from exc
         assert canonical_ctx.secondary_record_snapshot is not None
         secondary_record = maneuver_service._frozen_snapshot_to_record(canonical_ctx.secondary_record_snapshot)
         sec_eval = _cached_secondary_evaluator(secondary_record, fresh_sec_evals, cached_sec_evals)

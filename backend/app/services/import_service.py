@@ -175,7 +175,7 @@ def overlay(base, items):
 
 def _invalidate():
     from app.services import collision_service
-    collision_service.clear_collision_cache()
+    collision_service.invalidate_live_catalog()
 
 
 def publish(items, *, refresh=False):
