@@ -337,6 +337,8 @@ def _execute_single_scan(
             break
         try:
             resp = collision_service.screen_collisions(
+                _sentinel=True,
+                _stop=_stop_event,
                 mode=ScreeningMode.SINGLE_VS_ALL,
                 start_time=scan_ref_time,
                 horizon_hours=horizon_hours,

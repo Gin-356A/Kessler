@@ -267,7 +267,24 @@ export interface ConjunctionEvent {
   warnings: string[];
 }
 
+export interface ComputeJob {
+  kind: string;
+  mode: 'cpu' | 'gpu' | 'hybrid' | 'auto';
+  engine: 'cpu' | 'cpu+cuda';
+  state: string;
+  sequence: number;
+  reason: string | null;
+  duration_ms: number;
+  gpu_batches: number;
+  peak_pool_mib: number;
+  transfer_ms: number;
+  objects: number;
+  pairs: number;
+  elements: number;
+}
+
 export interface ScreeningSummary {
+  compute?: ComputeJob | null;
   screening_id: string;
   dataset_id: string;
   screening_mode: ScreeningMode;
@@ -594,7 +611,23 @@ export interface ModelDisagreementReport {
   warnings: string[];
 }
 
+export interface SearchEvidence {
+  requested: Omit<PublicManeuverOptimizeRequest, 'dynamics_model'>;
+  dynamics: PublicManeuverOptimizeRequest['dynamics_model'];
+  demonstration: boolean;
+  effective_start_utc: string;
+  assessment_end_utc: string;
+  candidate_limit: number;
+  burn_times_tested: number;
+  omitted_dimensions: string[];
+  outcomes: Record<string, number>;
+  freshness: DataFreshness[];
+  best_valid_minimum_km: number | null;
+}
+
 export interface FinalManeuverAssessmentRequest {
+  permitted_directions?: string[] | null;
+  lead_time_seconds?: number;
   conjunction_event_id: string;
   target_norad_id: number;
   secondary_norad_id: number;
@@ -616,6 +649,7 @@ export interface FinalManeuverAssessmentRequest {
 }
 
 export interface FinalManeuverAssessmentResponse {
+  search_evidence?: SearchEvidence | null;
   result_id: string;
   assessment_id: string;
   conjunction_event_id: string;
@@ -705,6 +739,7 @@ export interface PublicFinalistSummary {
 }
 
 export interface PublicManeuverOptimizeRequest {
+  permitted_directions?: string[] | null;
   conjunction_event_id: string;
   target_norad_id: number;
   secondary_norad_id: number;
@@ -723,6 +758,7 @@ export interface PublicManeuverOptimizeRequest {
 }
 
 export interface PublicManeuverOptimizeResponse {
+  search_evidence?: SearchEvidence | null;
   result_id: string;
   optimization_id: string;
   status: string;

@@ -21,6 +21,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from skyfield.api import EarthSatellite, wgs84
+from skyfield.sgp4lib import TEME, AU_KM, DAY_S, mxv
+from sgp4.api import SatrecArray, accelerated
+
+from app import config
 
 from app.config import (
     KESSLER_DEMO_REFERENCE_TIME,
@@ -725,6 +729,31 @@ def predict_trajectory(
 # Internal batch propagation for Step 3 collision screening
 # ---------------------------------------------------------------------------
 
+def _shared_sgp4_grid(t):
+    # Same UTC split and frame transform as Skyfield EarthSatellite._at().
+    # Do not combine Julian date halves or skip Skyfield's AU/day round trip.
+    return t.whole, t.tai_fraction - t._leap_seconds() / DAY_S, TEME.rotation_at(t).swapaxes(0, 1)
+
+
+def _propagate_chunk(records, grid, positions, velocities):
+    models = []
+    for rec in records:
+        sat, err = get_or_build_earth_satellite(rec)
+        if err or not isinstance(sat, EarthSatellite):
+            return False
+        models.append(sat.model)
+    whole, fraction, rotation = grid
+    errors, r, v = SatrecArray(models).sgp4(whole, fraction)
+    if errors.any():
+        return False
+    r /= AU_KM
+    v /= AU_KM
+    v *= DAY_S
+    positions[:] = mxv(rotation, r.transpose(2, 0, 1)).transpose(1, 2, 0) * AU_KM
+    velocities[:] = mxv(rotation, v.transpose(2, 0, 1)).transpose(1, 2, 0) * (AU_KM / DAY_S)
+    return np.isfinite(positions).all() and np.isfinite(velocities).all()
+
+
 def propagate_batch(
     records: Sequence[SatelliteRecord],
     timestamps: Sequence[datetime],
@@ -834,9 +863,27 @@ def propagate_batch(
     ts = satellite_service.get_shared_timescale()
     t_vec = ts.from_datetimes(normalized_times)
 
-    chunk_size = max(1, ORBIT_BATCH_OBJECT_CHUNK_SIZE)
+    chunk_size = max(1, min(ORBIT_BATCH_OBJECT_CHUNK_SIZE, 32768 // num_times))
+    grid = None
+    if config.FAST_SGP4 and accelerated and num_objects >= 8 and chunk_size >= 2:
+        try:
+            grid = _shared_sgp4_grid(t_vec)
+        except (AttributeError, TypeError, ValueError):
+            # Unsupported Skyfield versions use the public per-object path.
+            pass
     for start_idx in range(0, num_objects, chunk_size):
         end_idx = min(start_idx + chunk_size, num_objects)
+        if grid is not None:
+            rows = slice(start_idx, end_idx)
+            try:
+                if _propagate_chunk(records[rows], grid, positions_km[rows], velocities_km_s[rows]):
+                    validity_mask[rows] = True
+                    continue
+            except (AttributeError, TypeError, ValueError, RuntimeError, OverflowError):
+                grid = None
+            # Preserve the original per-object errors and warnings on failed rows.
+            positions_km[rows] = np.nan
+            velocities_km_s[rows] = np.nan
         for obj_idx in range(start_idx, end_idx):
             rec = records[obj_idx]
             sat, build_err = get_or_build_earth_satellite(rec)

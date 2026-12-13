@@ -1,3 +1,4 @@
+import { ComputePanel } from './ComputePanel';
 import React, { useMemo } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -563,6 +564,8 @@ export function TelemetrySidebar({
             Scrub the curve to advance the spacecraft position on the globe.
           </p>
         </section>
+
+        <ComputePanel />
 
         {/* Provenance */}
         <section className="space-y-2">

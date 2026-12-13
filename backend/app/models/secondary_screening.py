@@ -19,6 +19,7 @@ from app.models.optimization import (
     CandidateStatus,
     ClosestApproachResult,
     NominalEncounterReference,
+    OptimizationRequest,
     OptimizationSearchProfile,
     OptimizationStatus,
     ParetoFrontierEntry,
@@ -200,7 +201,7 @@ class PublicManeuverOptimizeRequest(BaseModel):
     min_delta_v_m_s: float = Field(0.1, gt=0.0, le=100.0)
     max_delta_v_m_s: float = Field(10.0, gt=0.0, le=100.0)
     target_separation_km: float = Field(10.0, gt=0.0)
-    lead_time_seconds: float = Field(0.0, ge=0.0)
+    lead_time_seconds: float = Field(0.0, ge=0.0, allow_inf_nan=False)
     permitted_directions: Optional[Tuple[str, ...]] = None
     search_profile: OptimizationSearchProfile = OptimizationSearchProfile.DEFAULT
     max_candidates: int = Field(48, ge=1, le=200)
@@ -223,7 +224,24 @@ class PublicFinalistSummary(BaseModel):
     expires_at_utc: datetime
 
 
+class SearchEvidence(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    requested: OptimizationRequest
+    dynamics: DynamicsModelType
+    demonstration: bool
+    effective_start_utc: datetime
+    assessment_end_utc: datetime
+    candidate_limit: int
+    burn_times_tested: int
+    omitted_dimensions: Tuple[str, ...]
+    outcomes: dict[str, int]
+    freshness: Tuple[DataFreshness, DataFreshness]
+    best_valid_minimum_km: Optional[float]
+
+
 class PublicManeuverOptimizeResponse(BaseModel):
+    search_evidence: Optional[SearchEvidence] = None
     model_config = ConfigDict(frozen=True)
 
     result_id: str
@@ -263,6 +281,8 @@ class FinalManeuverAssessmentRequest(BaseModel):
     secondary_threshold_km: float = Field(15.0, gt=0.0, le=100.0)
     min_secondary_separation_km: float = Field(5.0, gt=0.0, le=100.0)
     max_acceptable_risk_level: RiskLevel = RiskLevel.HIGH
+    lead_time_seconds: float = Field(0, ge=0, allow_inf_nan=False)
+    permitted_directions: Optional[Tuple[str, ...]] = None
     max_finalists_to_screen: int = Field(3, ge=1, le=5)
     search_profile: OptimizationSearchProfile = OptimizationSearchProfile.DEFAULT
     max_candidates: int = Field(48, ge=1, le=200)
@@ -272,6 +292,7 @@ class FinalManeuverAssessmentRequest(BaseModel):
 
 
 class FinalManeuverAssessmentResponse(BaseModel):
+    search_evidence: Optional[SearchEvidence] = None
     model_config = ConfigDict(frozen=True)
 
     result_id: str

@@ -311,6 +311,7 @@ class TestSecondaryScreeningAndCatalogOwnership:
 
 
 class TestPublicFastAPIIntegration:
+    @patch.object(orbit_service, "KESSLER_DEMO_REFERENCE_TIME", BASE_TIME)
     def test_all_step4_endpoints_openapi_errors_and_cleanup(self):
         scr, ev, patched_prop, _ = _setup_synthetic_catalog_encounter(orig_sep_km=1.0)
         with patch.object(orbit_service, "propagate_batch", side_effect=patched_prop):
@@ -365,6 +366,8 @@ class TestPublicFastAPIIntegration:
                 )
                 assert r_opt.status_code == 200
                 opt_data = r_opt.json()
+                assert opt_data["search_evidence"]["demonstration"]
+                assert opt_data["search_evidence"]["burn_times_tested"] == 3
                 assert opt_data["status"] == "suitable_candidates_found"
                 fin_ref_id = opt_data["finalist_references"][0]["finalist_ref_id"]
 
@@ -405,6 +408,7 @@ class TestPublicFastAPIIntegration:
                 )
                 assert r_assess.status_code == 200
                 assess_data = r_assess.json()
+                assert assess_data["secondary_screening"]["observation_end_utc"] == assess_data["search_evidence"]["assessment_end_utc"]
                 assert assess_data["final_status"] == "screened_candidate_meets_modeled_constraints"
 
                 r_del = client.delete(f"/api/maneuvers/results/{assess_data['result_id']}")
@@ -848,3 +852,79 @@ class TestPhase4DClosureRegressions:
             assert r_del_404.json()["released"] is False
             r_get_404 = client.get("/api/maneuvers/results/does-not-exist")
             assert r_get_404.status_code == 404
+
+
+def test_public_window_clipping_validation_and_exclusion():
+    from app.routers import maneuver_router
+
+    _, ev, prop, _ = _setup_synthetic_catalog_encounter()
+    payload = {
+        "conjunction_event_id": ev.event_id, "target_norad_id": 25544, "secondary_norad_id": 34454,
+        "burn_window_start_utc": (ev.tca_utc - timedelta(hours=9)).astimezone(
+            timezone(timedelta(hours=5, minutes=30))).isoformat(),
+        "burn_window_end_utc": (ev.tca_utc - timedelta(minutes=30)).isoformat(),
+        "evaluation_reference_time_utc": BASE_TIME.isoformat(), "evaluation_horizon_hours": 1,
+        "max_candidates": 2, "target_separation_km": 50, "lead_time_seconds": 60,
+    }
+    url = "/api/maneuvers/optimize"
+    with TestClient(app) as client, patch.object(orbit_service, "propagate_batch", side_effect=prop):
+        with patch.object(orbit_service, "KESSLER_DEMO_REFERENCE_TIME", None):
+            assert client.post(url, json=payload).status_code == 410
+        with patch.object(orbit_service, "KESSLER_DEMO_REFERENCE_TIME", BASE_TIME):
+            with maneuver_router._manual_search:
+                assert client.post(url, json=payload).status_code == 429
+                assert client.post("/api/maneuvers/assess", json=payload).status_code == 429
+            for invalid in ({"min_delta_v_m_s": 12}, {"permitted_directions": ["+T", "unknown"]},
+                            {"lead_time_seconds": 2000}, {"evaluation_horizon_hours": 72}):
+                assert client.post(url, json={**payload, **invalid}).status_code == 422
+            response = client.post(url, json=payload)
+            assert response.status_code == 200, response.text
+            result = response.json()
+            evidence = result["search_evidence"]
+            assert datetime.fromisoformat(evidence["effective_start_utc"]) == BASE_TIME + timedelta(minutes=1)
+            assert datetime.fromisoformat(evidence["assessment_end_utc"]) == ev.tca_utc + timedelta(hours=2)
+            assert any("Insufficient" in w for w in result["warnings"])
+            assert sum(evidence["outcomes"].values()) == result["candidates_evaluated"]
+            for field, value, code in (("data_source_status", "unavailable", 503), ("freshness", "stale", 200)):
+                obj = ev.object_a.model_copy(update={field: type(getattr(ev.object_a, field))(value)})
+                event = ev.model_copy(update={"object_a": obj})
+                with patch.object(collision_service, "resolve_trusted_conjunction_by_id", return_value=(event, None)):
+                    if code == 503:
+                        assert client.post(url, json=payload).status_code == code
+                    else:
+                        evidence = secondary_screening_service._search_evidence(
+                            optimization_service.OptimizationRequest(**payload),
+                            optimization_service.OptimizationResult(
+                                optimization_id="fixture", status="no_suitable_candidate",
+                                nominal_reference=result["nominal_reference"]),
+                            event, "central_plus_j2")
+                        assert evidence.freshness[0] == "stale"
+
+
+@pytest.mark.parametrize("minutes", [75, 90, 120, 360, 540])
+def test_bounded_preset_coverage(minutes):
+    start = BASE_TIME - timedelta(minutes=minutes)
+    end = BASE_TIME - timedelta(minutes=30)
+    specs, _ = optimization_service._generate_stratified_candidates(
+        start, end, 0.05, 2.0, optimization_service.OptimizationSearchProfile.DEFAULT, 12, None)
+    times = {s[0] for s in specs}
+    assert {start, end} <= times and min(times) == start and max(times) == end
+    assert len(times) == (9 if minutes >= 360 else 3)
+    assert len(specs) == 12
+
+
+@pytest.mark.parametrize("hours", [6, 9])
+def test_long_window_through_tca(hours):
+    _, event, prop, _ = _setup_synthetic_catalog_encounter()
+    start = event.tca_utc - timedelta(hours=hours)
+    request = optimization_service.OptimizationRequest(
+        target_norad_id=25544, secondary_norad_id=34454, conjunction_event_id=event.event_id,
+        burn_window_start_utc=start, burn_window_end_utc=event.tca_utc - timedelta(minutes=30),
+        evaluation_horizon_hours=4, target_separation_km=500, max_candidates=3,
+    )
+    with patch.object(orbit_service, "propagate_batch", side_effect=prop):
+        result = optimization_service.optimize_avoidance_maneuver(request, event, evaluation_reference_time_utc=start)
+    assert result.nominal_reference.evaluation_window_start_utc == start
+    assert result.nominal_reference.evaluation_window_end_utc > event.tca_utc
+    assert result.candidates_evaluated == 3
+    assert {c.burn_time_utc for c in result.all_candidates} >= {start, request.burn_window_end_utc}

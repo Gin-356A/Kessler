@@ -14,6 +14,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from app import config
+from app.services import compute_engine as compute, sentinel_states
 
 from app.config import (
     COLLISION_DEFAULT_HORIZON_HOURS,
@@ -444,7 +445,7 @@ def _select_objects_and_pairs(
     include_pairs: bool = True,
 ) -> Tuple[
     List[SatelliteRecord],
-    List[Tuple[int, int]],
+    List[Tuple[int, int]] | np.ndarray,
     int,
     int,
     List[str],
@@ -553,16 +554,35 @@ def _select_objects_and_pairs(
         if include_pairs:
             sat_ids = sorted({r.norad_cat_id for r in sat_recs})
             deb_ids = sorted({r.norad_cat_id for r in debris_recs})
-            seen_pairs = set()
-            for sid in sat_ids:
-                for did in deb_ids:
-                    if sid == did:
-                        continue
-                    a_id, b_id = (sid, did) if sid < did else (did, sid)
-                    key = (a_id, b_id)
-                    if key not in seen_pairs:
-                        seen_pairs.add(key)
-                        pairs.append((idx_by_id[a_id], idx_by_id[b_id]))
+            count = len(sat_ids) * len(deb_ids)
+            if (config.FAST_SCREENING and count >= 4096 and set(sat_ids).isdisjoint(deb_ids)
+                    and count <= COLLISION_MAX_PAIRS):
+                # Emit canonical (lower ID, higher ID) rows directly in sorted order.
+                # No Python tuple set, duplicate list, sort or conversion for large catalogs.
+                active = np.array([idx_by_id[i] for i in sat_ids], dtype=np.int32)
+                debris = np.array([idx_by_id[i] for i in deb_ids], dtype=np.int32)
+                pairs = np.empty((count, 2), dtype=np.int32)
+                cursor = 0
+                active_ids = set(sat_ids)
+                for i, rec in enumerate(selected):
+                    opposite = debris if rec.norad_cat_id in active_ids else active
+                    tail = opposite[opposite.searchsorted(i, side="right"):]
+                    end = cursor + len(tail)
+                    pairs[cursor:end, 0] = i
+                    pairs[cursor:end, 1] = tail
+                    cursor = end
+                assert cursor == count
+            else:
+                seen_pairs = set()
+                for sid in sat_ids:
+                    for did in deb_ids:
+                        if sid == did:
+                            continue
+                        a_id, b_id = (sid, did) if sid < did else (did, sid)
+                        key = (a_id, b_id)
+                        if key not in seen_pairs:
+                            seen_pairs.add(key)
+                            pairs.append((idx_by_id[a_id], idx_by_id[b_id]))
     elif mode == ScreeningMode.SATELLITES_VS_SATELLITES:
         sat_cats = (
             [SatelliteCategory(category_filter)]
@@ -597,13 +617,13 @@ def _select_objects_and_pairs(
         selected = sorted(deduped.values(), key=lambda r: (r.norad_cat_id, r.category.value))
         pairs = [(i, j) for i in range(len(selected)) for j in range(i + 1, len(selected))] if include_pairs else []
 
-    if len(selected) < 2 or (include_pairs and not pairs):
+    if len(selected) < 2 or (include_pairs and len(pairs) == 0):
         if missing_required_cat:
             raise ProviderUnavailableError(
                 "Insufficient orbital records available to form eligible pairs."
             )
 
-    if include_pairs and pairs:
+    if include_pairs and isinstance(pairs, list) and pairs:
         pairs.sort(key=lambda p: (selected[p[0]].norad_cat_id, selected[p[1]].norad_cat_id))
     filtered_out = max(0, available_count - len(selected))
 
@@ -816,10 +836,14 @@ def _broad_phase_screen_window(
             & (r_env_min_obj[all_a] >= R_EARTH_MIN_KM)
             & (r_env_min_obj[all_b] >= R_EARTH_MIN_KM)
         )
-        shell_disjoint = both_orbital_win & (
-            (r_env_min_obj[all_b] > r_env_max_obj[all_a] + threshold_km)
-            | (r_env_min_obj[all_a] > r_env_max_obj[all_b] + threshold_km)
-        )
+        try:
+            outside = compute.mask("shell", all_a, all_b, r_env_min_obj, r_env_max_obj, threshold_km)
+        except compute.Interrupted:
+            return True
+        if outside is None:
+            outside = ((r_env_min_obj[all_b] > r_env_max_obj[all_a] + threshold_km)
+                       | (r_env_min_obj[all_a] > r_env_max_obj[all_b] + threshold_km))
+        shell_disjoint = both_orbital_win & outside
         skipped_mask = shell_disjoint
         skipped_count = int(np.sum(skipped_mask))
         evaluated_intervals_ref[0] += skipped_count * num_intervals
@@ -833,14 +857,25 @@ def _broad_phase_screen_window(
         if active_count == 0:
             return False
 
-        raw_keys = (all_a.astype(np.int64) << 32) | all_b.astype(np.int64)
-        if raw_keys.size > 1 and not bool(np.all(raw_keys[:-1] <= raw_keys[1:])):
-            key_order = np.argsort(raw_keys, kind="mergesort")
-            pair_keys = raw_keys[key_order]
-            orig_pair_indices = key_order.astype(np.int32)
+        # Bounded pair lookup only for dense catalogs. Spatial queries still
+        # generate candidates. This index has no time dimension.
+        lookup = None
+        lookup_bytes = num_objects * num_objects * 4
+        if config.FAST_SCREENING and lookup_bytes <= min(
+            num_pairs * 16, 16 << 20,
+            COLLISION_MAX_TEMP_MEMORY_MB * 1048576 / (8 * COLLISION_MAX_CONCURRENT_SCREENINGS),
+        ):
+            lookup = np.full((num_objects, num_objects), -1, dtype=np.int32)
+            lookup[all_a, all_b] = np.arange(num_pairs, dtype=np.int32)
         else:
-            pair_keys = raw_keys
-            orig_pair_indices = np.arange(num_pairs, dtype=np.int32)
+            raw_keys = (all_a.astype(np.int64) << 32) | all_b.astype(np.int64)
+            if raw_keys.size > 1 and not bool(np.all(raw_keys[:-1] <= raw_keys[1:])):
+                key_order = np.argsort(raw_keys, kind="mergesort")
+                pair_keys = raw_keys[key_order]
+                orig_pair_indices = key_order.astype(np.int32)
+            else:
+                pair_keys = raw_keys
+                orig_pair_indices = np.arange(num_pairs, dtype=np.int32)
 
         active_obj_mask = np.zeros(num_objects, dtype=bool)
         active_obj_mask[all_a[active_mask]] = True
@@ -946,16 +981,21 @@ def _broad_phase_screen_window(
 
             if cand_keys_parts:
                 q_keys = cand_keys_parts[0] if len(cand_keys_parts) == 1 else np.unique(np.concatenate(cand_keys_parts))
-                pos_s = np.searchsorted(pair_keys, q_keys)
-                in_bounds = pos_s < num_pairs
-                pos_c = np.where(in_bounds, pos_s, 0)
-                matched = in_bounds & (pair_keys[pos_c] == q_keys)
-                if matched.any():
-                    p_matched = orig_pair_indices[pos_c[matched]]
-                    keep_active = active_mask[p_matched]
-                    p_ids_b = p_matched[keep_active]
+                if lookup is not None:
+                    ids = lookup[q_keys >> 32, q_keys & 0xffffffff]
+                    ids = ids[ids >= 0]
+                    p_ids_b = ids[active_mask[ids]]
                 else:
-                    p_ids_b = np.empty(0, dtype=np.int32)
+                    pos_s = np.searchsorted(pair_keys, q_keys)
+                    in_bounds = pos_s < num_pairs
+                    pos_c = np.where(in_bounds, pos_s, 0)
+                    matched = in_bounds & (pair_keys[pos_c] == q_keys)
+                    if matched.any():
+                        p_matched = orig_pair_indices[pos_c[matched]]
+                        keep_active = active_mask[p_matched]
+                        p_ids_b = p_matched[keep_active]
+                    else:
+                        p_ids_b = np.empty(0, dtype=np.int32)
             else:
                 p_ids_b = np.empty(0, dtype=np.int32)
 
@@ -1116,10 +1156,14 @@ def _broad_phase_screen_window(
             & (r_env_min_obj[all_a] >= R_EARTH_MIN_KM)
             & (r_env_min_obj[all_b] >= R_EARTH_MIN_KM)
         )
-        shell_disjoint = both_orbital_win & (
-            (r_env_min_obj[all_b] > r_env_max_obj[all_a] + threshold_km)
-            | (r_env_min_obj[all_a] > r_env_max_obj[all_b] + threshold_km)
-        )
+        try:
+            outside = compute.mask("shell", all_a, all_b, r_env_min_obj, r_env_max_obj, threshold_km)
+        except compute.Interrupted:
+            return True
+        if outside is None:
+            outside = ((r_env_min_obj[all_b] > r_env_max_obj[all_a] + threshold_km)
+                       | (r_env_min_obj[all_a] > r_env_max_obj[all_b] + threshold_km))
+        shell_disjoint = both_orbital_win & outside
         skipped_mask = shell_disjoint
         skipped_count = int(np.sum(skipped_mask))
         evaluated_intervals_ref[0] += skipped_count * num_intervals
@@ -1343,6 +1387,8 @@ def _broad_phase_screen_window(
         pair_completed_all_chunks = np.ones(active_local.size, dtype=bool)
 
         for t_start in range(0, num_intervals, time_chunk):
+            if cancel_event is not None and cancel_event.is_set():
+                return True
             t_end = min(t_start + time_chunk, num_intervals)
             t_slice_end = t_end + 1
             dt_chunk = dt_seconds[t_start:t_end][None, :]
@@ -1374,10 +1420,6 @@ def _broad_phase_screen_window(
                     evaluated_intervals_ref[0] += int(np.sum(pair_completed_all_chunks)) * chunk_len
                     break
 
-            r_chunk = pos_km[act_b, t_start:t_slice_end, :] - pos_km[act_a, t_start:t_slice_end, :]
-            d_sq_pts = np.sum(r_chunk * r_chunk, axis=2)
-            min_d_sq = np.minimum(d_sq_pts[:, :-1], d_sq_pts[:, 1:])
-
             sp_sum = speed_all[act_a, t_start:t_slice_end] + speed_all[act_b, t_start:t_slice_end]
             max_v_ub = np.maximum(sp_sum[:, :-1], sp_sum[:, 1:])
 
@@ -1391,7 +1433,18 @@ def _broad_phase_screen_window(
                 0.05,
             )
             safe_reach = threshold_km + 0.5 * max_v_ub * dt_chunk + 0.125 * a_orb_pre * (dt_chunk ** 2)
-            pre_mask = ep_valid & ((min_d_sq <= safe_reach * safe_reach) | (~in_orbital_domain))
+            reach_sq = safe_reach * safe_reach
+            try:
+                near = compute.mask("distance", act_a, act_b, pos_km[:, t_start:t_slice_end], reach_sq)
+            except compute.Interrupted:
+                return True
+            on_cpu = near is None
+            if on_cpu:
+                r_chunk = pos_km[act_b, t_start:t_slice_end, :] - pos_km[act_a, t_start:t_slice_end, :]
+                d_sq_pts = np.sum(r_chunk * r_chunk, axis=2)
+                min_d_sq = np.minimum(d_sq_pts[:, :-1], d_sq_pts[:, 1:])
+                near = min_d_sq <= reach_sq
+            pre_mask = ep_valid & (near | (~in_orbital_domain))
 
             cand_p, cand_t = np.where(pre_mask)
             if cand_p.size > 0:
@@ -1401,15 +1454,20 @@ def _broad_phase_screen_window(
                 t1_c = t0_c + 1
                 dt_c = dt_seconds[t0_c]
 
-                r0_c = r_chunk[cand_p, cand_t, :]
-                r1_c = r_chunk[cand_p, cand_t + 1, :]
+                if on_cpu:
+                    r0_c = r_chunk[cand_p, cand_t, :]
+                    r1_c = r_chunk[cand_p, cand_t + 1, :]
+                    d_approx = np.sqrt(min_d_sq[cand_p, cand_t])
+                else:
+                    r0_c = pos_km[ib_c, t0_c] - pos_km[ia_c, t0_c]
+                    r1_c = pos_km[ib_c, t1_c] - pos_km[ia_c, t1_c]
+                    d_approx = np.sqrt(np.minimum(np.sum(r0_c * r0_c, axis=1), np.sum(r1_c * r1_c, axis=1)))
                 v0_c = vel_km_s[ib_c, t0_c, :] - vel_km_s[ia_c, t0_c, :]
                 v1_c = vel_km_s[ib_c, t1_c, :] - vel_km_s[ia_c, t1_c, :]
 
                 dv_c = np.sqrt(np.sum((v1_c - v0_c) ** 2, axis=1))
                 r_min_c = r_min_int_safe[cand_p, cand_t]
                 orb_c = in_orbital_domain[cand_p, cand_t]
-                d_approx = np.sqrt(min_d_sq[cand_p, cand_t])
                 d_max_est = d_approx + 0.5 * max_v_ub[cand_p, cand_t] * dt_c
                 tidal_applicable = orb_c & (d_max_est <= 2000.0) & (
                     r_min_c * r_min_c - 0.25 * d_max_est * d_max_est >= R_EARTH_MIN_KM * R_EARTH_MIN_KM
@@ -1479,6 +1537,11 @@ def _make_sgp4_pair_evaluator(
 ) -> StateEvaluator:
     ts = satellite_service.get_shared_timescale()
 
+    # Consecutive objects often request the identical refinement grid. A Skyfield
+    # Time caches nutation/precession. Keep only the last grid for this screen.
+    previous = ()
+    shared_time = None
+
     def _evaluate(obj_idx: int, times: Sequence[datetime]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         n = len(times)
         sat, err = orbit_service.get_or_build_earth_satellite(records[obj_idx])
@@ -1488,8 +1551,12 @@ def _make_sgp4_pair_evaluator(
                 np.full((n, 3), np.nan, dtype=np.float64),
                 np.zeros(n, dtype=bool),
             )
-        t_vec = ts.from_datetimes(list(times))
-        geocentric = sat.at(t_vec)
+        nonlocal previous, shared_time
+        grid = tuple(times)
+        if not config.FAST_SCREENING or previous != grid or shared_time is None:
+            shared_time = ts.from_datetimes(list(times))
+            previous = grid
+        geocentric = sat.at(shared_time)
         pos = np.asarray(geocentric.position.km, dtype=np.float64).T
         vel = np.asarray(geocentric.velocity.km_per_s, dtype=np.float64).T
         msgs = geocentric.message if isinstance(geocentric.message, list) else [geocentric.message] * n
@@ -1748,14 +1815,12 @@ def _refine_candidate_intervals(
 
     sgp4_recs = selected if use_sgp4_batch else None
     state_cache: Dict[Tuple[int, datetime], Tuple[np.ndarray, np.ndarray, bool]] = {}
-    has_active_spacecraft = [
-        (selected[ia].category != SatelliteCategory.DEBRIS) or (selected[ib].category != SatelliteCategory.DEBRIS)
-        for ia, ib in pairs
-    ]
+    active = [r.category != SatelliteCategory.DEBRIS for r in selected]
     spacecraft_candidates: List[Tuple[int, int, int, bool]] = []
     debris_candidates: List[Tuple[int, int, int, bool]] = []
     for item in candidates:
-        if has_active_spacecraft[item[0]]:
+        ia, ib = pairs[item[0]]
+        if active[ia] or active[ib]:
             spacecraft_candidates.append(item)
         else:
             debris_candidates.append(item)
@@ -2341,10 +2406,8 @@ def _deduplicate_and_sort_events(
 ) -> List[ConjunctionEvent]:
     converged_dup_sec = max(4.0 * COLLISION_REFINE_TOLERANCE_SECONDS, 0.1)
     flat_merge_window_sec = max(1.0, float(step_seconds) * 1.5)
-    idx_by_pair_ids = {
-        (selected[ia].norad_cat_id, selected[ib].norad_cat_id): (ia, ib)
-        for ia, ib in pairs
-    }
+    # Events have already been resolved against eligible pairs.
+    indices = {record.norad_cat_id: i for i, record in enumerate(selected)}
 
     by_pair: Dict[Tuple[int, int], List[ConjunctionEvent]] = {}
     for ev in events:
@@ -2356,7 +2419,7 @@ def _deduplicate_and_sort_events(
         pair_events.sort(key=lambda e: (e.tca_utc, e.minimum_separation_km))
         kept: List[ConjunctionEvent] = []
         last_flat_tca: Optional[datetime] = None
-        ia, ib = idx_by_pair_ids.get(pair_key, (0, 0))
+        ia, ib = indices.get(pair_key[0]), indices.get(pair_key[1])
 
         for ev in pair_events:
             if kept:
@@ -2377,7 +2440,7 @@ def _deduplicate_and_sort_events(
                 ):
                     last_flat_tca = ev.tca_utc
                     continue
-                if dt_prev <= 1.0 and pair_key in idx_by_pair_ids:
+                if dt_prev <= 1.0 and ia is not None and ib is not None:
                     mid_t = prev.tca_utc + timedelta(seconds=0.5 * dt_prev)
                     pa, _, pb, _, v_arr, _ = _evaluate_pair_at_offsets(ia, ib, mid_t, [0.0], evaluator)
                     if v_arr[0]:
@@ -2837,6 +2900,7 @@ def _format_response_from_cached(
     return CollisionScreenResponse(summary=updated_summary, events=updated_events)
 
 
+@compute.coordinated("collision", ScreeningOverloadError)
 def _run_screening_core(
     mode: ScreeningMode,
     start_utc: datetime,
@@ -2866,6 +2930,16 @@ def _run_screening_core(
     t0_wall = time.perf_counter()
     eff_timeout = COLLISION_SCREENING_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
     deadline = t0_wall + eff_timeout
+    job = compute.current()
+    if job:
+        job.cancel = cancel_event
+        job.deadline = deadline
+        job.objects, job.pairs = len(selected), len(pairs)
+        if evaluator is None:
+            job.profile = (dataset_id, mode, target_norad_id, category_filter, start_utc, horizon_hours,
+                           step_seconds, threshold_km, len(selected), len(pairs), _get_broadphase_mode(),
+                           config.COMPUTE_THREADS, config.COMPUTE_CORES)
+            job.qualified = compute.qualifies(job.profile)
 
     def _emit_prog(stage: str, done: Optional[int] = None, total: Optional[int] = None) -> None:
         if progress_callback is not None:
@@ -2920,16 +2994,22 @@ def _run_screening_core(
     w_step = max(1, window_t - 1)
     total_intervals_est = max(1, num_times - 1)
     while w_start < num_times:
-        if cancel_event is not None and cancel_event.is_set():
+        if time.perf_counter() >= deadline or (cancel_event is not None and cancel_event.is_set()):
             broad_budget_hit = True
             break
         w_end = min(w_start + window_t, num_times)
         _emit_prog("propagating", w_start, total_intervals_est)
         window_times = coarse_times[w_start:w_end]
         t_prop0 = time.perf_counter()
-        pos_w, vel_w, valid_w, w_warns = _propagate_window(
-            selected, window_times, evaluator=evaluator
-        )
+        if job and job.kind == "sentinel" and evaluator is None and config.SENTINEL_STATE_CACHE_MIB:
+            pos_w, vel_w, valid_w, w_warns = sentinel_states.window(selected, window_times, job, _propagate_window)
+            if job.interrupted():
+                broad_budget_hit = True
+                break
+        else:
+            pos_w, vel_w, valid_w, w_warns = _propagate_window(
+                selected, window_times, evaluator=evaluator
+            )
         diag_acc["propagation_ms"] += (time.perf_counter() - t_prop0) * 1000.0
         for w in w_warns:
             if w not in prop_warnings and len(prop_warnings) < 25:
@@ -2999,7 +3079,7 @@ def _run_screening_core(
             pairs_with_evaluated_intervals,
             evaluated_intervals_ref,
             win_fully_evaluated,
-            cancel_event=cancel_event,
+            cancel_event=job or cancel_event,
             diag_acc=diag_acc,
             pair_arr=pair_arr,
         )
@@ -3147,6 +3227,14 @@ def _run_screening_core(
             completeness_reasons=tuple(completeness_reasons_list),
             exhausted_budgets=tuple(exhausted_budgets_list),
     )
+    if job and getattr(job, "profile", None) and not broad_budget_hit:
+        digest = hashlib.sha256()
+        for offset in range(0, len(candidates), 4096):
+            digest.update(np.asarray(candidates[offset:offset+4096], dtype="<i8").tobytes())
+        for event in raw_events:
+            digest.update(str((event.object_a.norad_cat_id, event.object_b.norad_cat_id,
+                               event.tca_utc, event.minimum_separation_km)).encode())
+        job.signature = digest.digest()
     _record_diagnostics(diag_obj)
     if diag_out is not None:
         diag_out.update(asdict(diag_obj))
@@ -3242,6 +3330,18 @@ def _run_screening_core(
     return summary, retained_events, (completeness == ScreeningCompleteness.COMPLETE)
 
 
+def _publish_latest(summary, dataset_id, scope):
+    """Called under _cache_lock. A slower, earlier job must not replace a newer summary."""
+    global _latest_completed_summary, _latest_completed_dataset_id, _latest_completed_scope
+    previous = _latest_completed_summary
+    if previous and previous.compute and summary.compute:
+        if previous.compute["sequence"] > summary.compute["sequence"]:
+            return
+    _latest_completed_summary = summary
+    _latest_completed_dataset_id = dataset_id
+    _latest_completed_scope = scope
+
+
 def screen_collisions(
     mode: ScreeningMode = ScreeningMode.SATELLITES_VS_DEBRIS,
     start_time: Optional[datetime] = None,
@@ -3253,9 +3353,9 @@ def screen_collisions(
     limit: int = COLLISION_DEFAULT_LIMIT,
     evaluator: Optional[StateEvaluator] = None,
     max_horizon_hours: Optional[float] = None,
+    _sentinel: bool = False,
+    _stop: Optional[threading.Event] = None,
 ) -> CollisionScreenResponse:
-    global _latest_completed_summary, _latest_completed_dataset_id, _latest_completed_scope
-
     norm_cat = _validate_screening_params(
         mode,
         horizon_hours,
@@ -3380,6 +3480,8 @@ def screen_collisions(
             raise ScreeningOverloadError(
                 "Collision screening capacity is temporarily exhausted; please retry shortly."
             )
+        with _cache_lock:
+            generation = _cache_generation
         try:
             summary, events, is_complete = _run_screening_core(
                 mode,
@@ -3414,9 +3516,8 @@ def screen_collisions(
             )
             if is_complete:
                 with _cache_lock:
-                    _latest_completed_summary = summary
-                    _latest_completed_dataset_id = dataset_id
-                    _latest_completed_scope = (mode, target_norad_id, norm_cat)
+                    if generation == _cache_generation:
+                        _publish_latest(summary, dataset_id, (mode, target_norad_id, norm_cat))
             return _format_response_from_cached(summary, events, limit, eval_ref_time, served_from_cache=False)
         finally:
             _capacity_semaphore.release()
@@ -3484,7 +3585,7 @@ def screen_collisions(
             raise ScreeningOverloadError(
                 "Collision screening capacity is temporarily exhausted; please retry shortly."
             )
-        exec_acquired = acquire_execution_slot(blocking=True, timeout=COLLISION_QUEUE_TIMEOUT_SECONDS)
+        exec_acquired = acquire_execution_slot(blocking=not _sentinel, timeout=COLLISION_QUEUE_TIMEOUT_SECONDS)
         if not exec_acquired:
             raise ScreeningOverloadError(
                 "Collision screening execution slot is busy; please retry shortly."
@@ -3496,10 +3597,9 @@ def screen_collisions(
         if _shutdown_flag.is_set():
             raise ScreeningOverloadError("Collision screening is shutting down.")
 
-        composite_cancel = _CompositeCancelEvent(run_cancel_event, _shutdown_flag)
+        composite_cancel = _CompositeCancelEvent(run_cancel_event, _CompositeCancelEvent(_stop, _shutdown_flag))
 
         def _worker_task() -> None:
-            global _latest_completed_summary, _latest_completed_dataset_id, _latest_completed_scope
             try:
                 res = _run_screening_core(
                     mode,
@@ -3522,6 +3622,7 @@ def screen_collisions(
                     offline_mode,
                     dataset_id,
                     evaluator=None,
+                    _sentinel=_sentinel,
                     cancel_event=composite_cancel,  # type: ignore[arg-type]
                 )
                 summary, events, is_complete = res
@@ -3549,9 +3650,7 @@ def screen_collisions(
                                     _fast_cache_key_map.move_to_end(fast_key)
                                     while len(_fast_cache_key_map) > COLLISION_RESULT_CACHE_MAX_SIZE * 4:
                                         _fast_cache_key_map.popitem(last=False)
-                                _latest_completed_summary = summary
-                                _latest_completed_dataset_id = dataset_id
-                                _latest_completed_scope = (mode, target_norad_id, norm_cat)
+                                _publish_latest(summary, dataset_id, (mode, target_norad_id, norm_cat))
                 owned_slot.result = res
             except BaseException as exc:
                 owned_slot.error = exc

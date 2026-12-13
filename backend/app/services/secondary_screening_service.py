@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from app import config
+from app.services import compute_engine
 from app.models.collision import ConjunctionEvent, ConjunctionObjectState, ScreeningCompleteness
 from app.models.maneuver import (
     DynamicsModelType,
@@ -25,6 +26,7 @@ from app.models.optimization import (
     ClosestApproachStatus,
     FinalistReconstructionRecord,
     OptimizationRequest,
+    OptimizationResult,
     OptimizationStatus,
 )
 from app.models.orbit import CartesianPosition, CartesianVelocity
@@ -36,6 +38,7 @@ from app.models.secondary_screening import (
     FinalAssessmentStatus,
     FinalManeuverAssessmentRequest,
     FinalManeuverAssessmentResponse,
+    SearchEvidence,
     PublicFinalistSummary,
     PublicManeuverOptimizeResponse,
     PublicResultEnvelope,
@@ -702,6 +705,7 @@ def _is_final_acceptable(
     )
 
 
+@compute_engine.coordinated("screen_finalist_secondary_conjunctions", maneuver_service.ManeuverOverloadError)
 def screen_finalist_secondary_conjunctions(
     request: SecondaryScreeningRequest,
 ) -> SecondaryScreeningResult:
@@ -1383,6 +1387,34 @@ def _make_unavailable_screening_result(
     )
 
 
+def _search_evidence(req: OptimizationRequest, result: OptimizationResult, event: ConjunctionEvent,
+                     dynamics: DynamicsModelType) -> Optional[SearchEvidence]:
+    nominal = result.nominal_reference
+    if nominal is None:
+        return None
+    outcomes = {}
+    valid = []
+    for candidate in result.all_candidates:
+        key = candidate.candidate_status.value
+        outcomes[key] = outcomes.get(key, 0) + 1
+        distance = candidate.post_maneuver_closest_approach.minimum_separation_km
+        if distance is not None and optimization_service._is_suitable_candidate(candidate):
+            valid.append(distance)
+    return SearchEvidence(
+        requested=req, dynamics=dynamics,
+        demonstration=orbit_service.KESSLER_DEMO_REFERENCE_TIME is not None,
+        effective_start_utc=nominal.evaluation_window_start_utc,
+        assessment_end_utc=nominal.evaluation_window_end_utc,
+        candidate_limit=(config.OPTIMIZATION_EXTENDED_MAX_CANDIDATES if req.search_profile == "extended"
+                         else config.OPTIMIZATION_DEFAULT_MAX_CANDIDATES),
+        burn_times_tested=len({c.burn_time_utc for c in result.all_candidates}),
+        omitted_dimensions=result.omitted_dimensions, outcomes=outcomes,
+        freshness=tuple("stale" if obj.data_source_status == "stale" else obj.freshness
+                        for obj in (event.object_a, event.object_b)),
+        best_valid_minimum_km=max(valid, default=None),
+    )
+
+
 def run_public_optimization(
     conjunction: ConjunctionEvent,
     completeness: Optional[ScreeningCompleteness],
@@ -1415,6 +1447,7 @@ def run_public_optimization(
     exp = datetime.now(timezone.utc) + timedelta(seconds=config.SECONDARY_RESULT_TTL_SECONDS)
     pub_resp = PublicManeuverOptimizeResponse(
         result_id=rid,
+        search_evidence=_search_evidence(opt_req, opt_res, conjunction, dynamics_model),
         optimization_id=opt_res.optimization_id,
         status=opt_res.status,
         nominal_reference=opt_res.nominal_reference,
@@ -1447,6 +1480,7 @@ def run_public_optimization(
     return pub_resp
 
 
+@compute_engine.coordinated("assess_maneuver_end_to_end", maneuver_service.ManeuverOverloadError)
 def assess_maneuver_end_to_end(
     request: FinalManeuverAssessmentRequest,
     conjunction: Optional[ConjunctionEvent] = None,
@@ -1479,7 +1513,7 @@ def assess_maneuver_end_to_end(
         conjunction, screening_completeness=screening_completeness, reference_time=eval_ref
     )
 
-    rem_opt = max(1.0, deadline - time.monotonic())
+    rem_opt = max(1e-6, deadline - time.monotonic())
     opt_req = OptimizationRequest(
         target_norad_id=request.target_norad_id,
         secondary_norad_id=request.secondary_norad_id,
@@ -1492,6 +1526,8 @@ def assess_maneuver_end_to_end(
         target_separation_km=request.target_separation_km,
         search_profile=request.search_profile,
         max_candidates=request.max_candidates,
+        lead_time_seconds=request.lead_time_seconds,
+        permitted_directions=request.permitted_directions,
         max_wall_clock_seconds=rem_opt,
     )
     opt_res = optimization_service.optimize_avoidance_maneuver(
@@ -1543,7 +1579,9 @@ def assess_maneuver_end_to_end(
                 break
             sec_req = SecondaryScreeningRequest(
                 finalist_ref_id=f_rec.reconstruction_id,
-                screening_horizon_hours=request.evaluation_horizon_hours,
+                screening_horizon_hours=(
+                    f_rec.canonical_observation_end_utc - f_rec.canonical_observation_start_utc
+                ).total_seconds() / 3600.0,
                 secondary_threshold_km=request.secondary_threshold_km,
                 min_secondary_separation_km=request.min_secondary_separation_km,
                 max_acceptable_risk_level=request.max_acceptable_risk_level,
@@ -1607,6 +1645,7 @@ def assess_maneuver_end_to_end(
         original_catalog_encounter=conjunction,
         original_risk_assessment=orig_risk,
         canonical_nominal_encounter=opt_res.nominal_reference,
+        search_evidence=_search_evidence(opt_req, opt_res, conjunction, request.dynamics_model),
         optimization_status=opt_res.status,
         candidates_evaluated=opt_res.candidates_evaluated,
         candidates_suitable=opt_res.candidates_suitable,

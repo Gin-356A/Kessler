@@ -1,4 +1,7 @@
-from fastapi import APIRouter, HTTPException
+from datetime import datetime, timezone
+from threading import Lock
+
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.models.maneuver import ManeuverSimulationResult
 from app.models.optimization import OptimizationRequest
@@ -12,7 +15,7 @@ from app.models.secondary_screening import (
     SecondaryScreeningRequest,
     SecondaryScreeningResult,
 )
-from app.services import collision_service, maneuver_service, secondary_screening_service
+from app.services import orbit_service, collision_service, maneuver_service, secondary_screening_service
 from app.services.collision_service import ScreeningOverloadError
 from app.services.maneuver_service import ManeuverOverloadError
 from app.services.orbit_service import (
@@ -23,6 +26,26 @@ from app.services.orbit_service import (
 )
 
 router = APIRouter(prefix="/api/maneuvers", tags=["Maneuvers"])
+
+
+_manual_search = Lock()
+
+
+def _reference(request):
+    demo = orbit_service.KESSLER_DEMO_REFERENCE_TIME
+    if demo is not None:
+        return orbit_service.normalize_utc_timestamp(request.evaluation_reference_time_utc or demo)
+    now = datetime.now(timezone.utc)
+    return max(now, orbit_service.normalize_utc_timestamp(request.evaluation_reference_time_utc or now))
+
+
+def _exclusive_search():
+    if not _manual_search.acquire(blocking=False):
+        raise HTTPException(429, "Manual optimization already running.", headers={"Retry-After": "5"})
+    try:
+        yield
+    finally:
+        _manual_search.release()
 
 
 def _handle_maneuver_error(exc: Exception) -> None:
@@ -64,7 +87,7 @@ def simulate_maneuver(request: PublicManeuverSimulateRequest):
             target_norad_id=request.target_norad_id,
             maneuver_time_utc=request.maneuver_time_utc,
             horizon_hours=request.horizon_hours,
-            evaluation_reference_time_utc=request.evaluation_reference_time_utc,
+            evaluation_reference_time_utc=_reference(request),
             dynamics_model=request.dynamics_model,
             conjunction=conj,
             conjunction_screening_completeness=comp,
@@ -85,7 +108,7 @@ def simulate_maneuver(request: PublicManeuverSimulateRequest):
 
 
 @router.post(
-    "/optimize",
+    "/optimize", dependencies=[Depends(_exclusive_search)],
     response_model=PublicManeuverOptimizeResponse,
     summary="Optimize hypothetical avoidance maneuvers for a trusted conjunction",
     responses={
@@ -119,7 +142,7 @@ def optimize_maneuver(request: PublicManeuverOptimizeRequest):
             comp,
             opt_req,
             dynamics_model=request.dynamics_model,
-            evaluation_reference_time_utc=request.evaluation_reference_time_utc,
+            evaluation_reference_time_utc=_reference(request),
         )
     except Exception as exc:
         _handle_maneuver_error(exc)
@@ -155,7 +178,7 @@ def secondary_screen(request: SecondaryScreeningRequest):
 
 
 @router.post(
-    "/assess",
+    "/assess", dependencies=[Depends(_exclusive_search)],
     response_model=FinalManeuverAssessmentResponse,
     summary="Run combined risk, optimization, finalist reconstruction, and secondary screening assessment",
     responses={
@@ -169,7 +192,7 @@ def assess_maneuver(request: FinalManeuverAssessmentRequest):
     try:
         return secondary_screening_service.assess_maneuver_end_to_end(
             request,
-            evaluation_reference_time_utc=request.evaluation_reference_time_utc,
+            evaluation_reference_time_utc=_reference(request),
         )
     except Exception as exc:
         _handle_maneuver_error(exc)

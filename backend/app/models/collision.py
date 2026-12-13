@@ -53,6 +53,7 @@ class ConjunctionEvent(BaseModel):
 
 
 class ScreeningSummary(BaseModel):
+    compute: dict | None = None
     screening_id: str
     dataset_id: str
     screening_mode: ScreeningMode

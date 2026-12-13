@@ -10,6 +10,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 
 from app import config
+from app.services import compute_engine
 from app.models.collision import ConjunctionEvent, ScreeningCompleteness
 from app.models.maneuver import (
     ContinuousDomainStatus,
@@ -49,7 +50,7 @@ from app.services.maneuver_dynamics import (
 )
 from app.services.orbit_service import InvalidParametersError, normalize_utc_timestamp
 
-OPTIMIZATION_ALGORITHM_VERSION = "1.2.0"
+OPTIMIZATION_ALGORITHM_VERSION = "1.3.0"
 
 _OPTIMIZATION_LIMITATIONS: Tuple[str, ...] = (
     "Hypothetical impulsive maneuver optimization; spacecraft propulsion, fuel, and attitude authority are unverified.",
@@ -372,6 +373,10 @@ def _generate_stratified_candidates(
         time_fracs = [0.0, 0.5, 1.0, 0.25, 0.75]
     else:
         time_fracs = [0.0, 0.5, 1.0]
+    if span_sec >= 4 * 3600:
+        time_fracs = [0, 0.5, 1, 0.25, 0.75, 0.125, 0.625, 0.375, 0.875]
+        if profile == OptimizationSearchProfile.EXTENDED:
+            time_fracs.extend(i / 16 for i in range(1, 16, 2))
     burn_times = [burn_start_utc + timedelta(seconds=span_sec * f) for f in time_fracs]
 
     if abs(max_dv_m_s - min_dv_m_s) <= 1e-9:
@@ -392,9 +397,7 @@ def _generate_stratified_candidates(
         ]
 
     if permitted_directions is not None:
-        dir_keys = [d for d in permitted_directions if d in _DIRECTION_MAP]
-        if not dir_keys:
-            raise InvalidParametersError("permitted_directions contained no recognized RTN direction keys.")
+        dir_keys = list(permitted_directions)
     else:
         dir_keys = list(_PURE_DIR_KEYS) + list(_COMBINED_DIR_KEYS)
 
@@ -453,7 +456,7 @@ def _generate_stratified_candidates(
         omitted.append("partial_burn_timestamps")
     if any(pk not in covered_dirs for pk in _PURE_DIR_KEYS if pk in dir_keys):
         omitted.append("partial_pure_rtn_axes")
-    if any(ck in dir_keys for ck in _COMBINED_DIR_KEYS) and not any(ck in covered_dirs for ck in _COMBINED_DIR_KEYS):
+    if any(ck in dir_keys and ck not in covered_dirs for ck in _COMBINED_DIR_KEYS):
         omitted.append("combined_rtn_directions")
     if len(covered_mags) < len(mags):
         omitted.append("partial_delta_v_magnitudes")
@@ -535,6 +538,7 @@ def _compute_pareto_frontier(
     return pareto_ids, tuple(entries)
 
 
+@compute_engine.coordinated("optimize_avoidance_maneuver", maneuver_service.ManeuverOverloadError)
 def optimize_avoidance_maneuver(
     request: OptimizationRequest,
     conjunction: ConjunctionEvent,
@@ -555,16 +559,22 @@ def optimize_avoidance_maneuver(
         raise InvalidParametersError("Request NORAD IDs do not match conjunction objects.")
     if not (math.isfinite(request.min_delta_v_m_s) and math.isfinite(request.max_delta_v_m_s)):
         raise InvalidParametersError("Delta-v bounds must be finite.")
-    if request.min_delta_v_m_s > request.max_delta_v_m_s:
-        raise InvalidParametersError("min_delta_v_m_s cannot exceed max_delta_v_m_s.")
+    if request.min_delta_v_m_s <= 0 or request.min_delta_v_m_s > request.max_delta_v_m_s:
+        raise InvalidParametersError("min_delta_v_m_s must be positive and cannot exceed max_delta_v_m_s.")
     if request.max_delta_v_m_s > config.MANEUVER_MAX_DELTA_V_M_S:
         raise InvalidParametersError(
             f"max_delta_v_m_s ({request.max_delta_v_m_s}) exceeds MANEUVER_MAX_DELTA_V_M_S ({config.MANEUVER_MAX_DELTA_V_M_S})."
         )
     if not math.isfinite(request.target_separation_km) or request.target_separation_km <= 0.0:
         raise InvalidParametersError("target_separation_km must be finite and > 0.")
-    if request.evaluation_horizon_hours > config.MANEUVER_MAX_HORIZON_HOURS:
+    if not 0 < request.evaluation_horizon_hours <= config.MANEUVER_MAX_HORIZON_HOURS:
         raise InvalidParametersError("evaluation_horizon_hours exceeds MANEUVER_MAX_HORIZON_HOURS.")
+
+    directions = request.permitted_directions
+    if directions is not None and (
+        not directions or len(set(directions)) != len(directions) or any(d not in _DIRECTION_MAP for d in directions)
+    ):
+        raise InvalidParametersError("permitted_directions must contain distinct recognized RTN direction keys.")
 
     burn_start = normalize_utc_timestamp(request.burn_window_start_utc)
     burn_end = normalize_utc_timestamp(request.burn_window_end_utc)
@@ -581,10 +591,13 @@ def optimize_avoidance_maneuver(
     else:
         eval_ref = datetime.now(timezone.utc)
 
-    if burn_start < eval_ref:
-        raise InvalidParametersError("burn_window_start_utc cannot precede evaluation_reference_time_utc.")
-    if (burn_start - eval_ref).total_seconds() < request.lead_time_seconds - 1e-6:
-        raise InvalidParametersError("burn_window_start_utc violates requested minimum lead_time_seconds.")
+    if conjunction.has_passed or conj_tca <= eval_ref:
+        raise InvalidParametersError("Conjunction expired at the evaluation reference time.")
+    if not math.isfinite(request.lead_time_seconds) or request.lead_time_seconds > (burn_end - eval_ref).total_seconds():
+        raise InvalidParametersError("No future burn remains within this window and minimum lead time.")
+    burn_start = max(burn_start, eval_ref + timedelta(seconds=request.lead_time_seconds))
+    if any(o.data_source_status == "unavailable" for o in (conjunction.object_a, conjunction.object_b)):
+        raise orbit_service.ProviderUnavailableError("Orbital data unavailable for this encounter.")
 
     post_tca_hours = config.MANEUVER_DEFAULT_POST_TCA_HOURS
     min_end_for_tca = conj_tca + timedelta(hours=post_tca_hours)
@@ -614,6 +627,11 @@ def optimize_avoidance_maneuver(
     created_contexts: List[ImmutableSimulationContext] = []
     open_handles: List[maneuver_service.ManeuverTrajectoryHandle] = []
     warnings: List[str] = []
+    if req_end_from_burn < min_end_for_tca:
+        warnings.append("Insufficient requested horizon. Extended through the required post-TCA interval.")
+    if any(o.freshness.value != "fresh" or o.data_source_status == "stale"
+           for o in (conjunction.object_a, conjunction.object_b)):
+        warnings.append("Stale or unknown orbital data. Refresh before interpreting modeled outcomes.")
 
     num_dyn_evals = [0]
     ca_evals = [0]
@@ -731,13 +749,15 @@ def optimize_avoidance_maneuver(
         ca_evals[0] += base_ca.function_evaluations
         ca_subdivs[0] += base_ca.subdivisions_performed
 
+        # Leave capacity for local magnitude refinement after covering the modeled axes.
+        reserve = 2 if eff_max_candidates >= 14 and request.min_delta_v_m_s < request.max_delta_v_m_s else 0
         specs_phase1, omitted_dims = _generate_stratified_candidates(
             burn_start,
             burn_end,
             request.min_delta_v_m_s,
             request.max_delta_v_m_s,
             request.search_profile,
-            eff_max_candidates,
+            eff_max_candidates - reserve,
             request.permitted_directions,
         )
 
@@ -752,6 +772,9 @@ def optimize_avoidance_maneuver(
         cross_pos_dis_max = 0.0
 
         for bt in distinct_burns:
+            if bt != obs_start and (time.monotonic() - t_wall0 >= eff_wall_limit or _total_work_used() >= eff_num_budget):
+                warnings.append("Budget reached during burn-time validation.")
+                break
             if bt == obs_start:
                 ctx_by_burn[bt] = canonical_ctx
                 consistency_by_burn[bt] = BurnTimeConsistencyRecord(
@@ -881,7 +904,7 @@ def optimize_avoidance_maneuver(
             cross_burn_max_separation_disagreement_km=cross_sep_dis_max,
             cross_burn_max_tca_disagreement_seconds=cross_tca_dis_max,
             cross_burn_max_position_disagreement_km=cross_pos_dis_max,
-            burn_time_consistency=tuple(consistency_by_burn[bt] for bt in distinct_burns),
+            burn_time_consistency=tuple(consistency_by_burn.values()),
         )
 
         if base_ca.minimum_separation_km is None or base_ca.status == ClosestApproachStatus.PROPAGATION_FAILED:
@@ -916,7 +939,7 @@ def optimize_avoidance_maneuver(
             and not base_ca.has_unresolved_coverage
             and not base_ca.has_invalid_coverage
         )
-        if nominal_valid_for_noneed and nom_sep_km >= request.target_separation_km:
+        if len(consistency_by_burn) == len(distinct_burns) and nominal_valid_for_noneed and nom_sep_km >= request.target_separation_km:
             return OptimizationResult(
                 optimization_id=opt_id,
                 status=OptimizationStatus.NO_MANEUVER_NEEDED,
@@ -1214,10 +1237,19 @@ def optimize_avoidance_maneuver(
         for f_rec in finalists:
             _register_finalist_reconstruction(f_rec)
 
+        if time.monotonic() - t_wall0 >= eff_wall_limit or _total_work_used() >= eff_num_budget:
+            budget_exhausted = True
         if budget_exhausted or unprocessed_count > 0:
             opt_status = OptimizationStatus.PARTIAL_SEARCH
         elif selected_min_dv is not None:
             opt_status = OptimizationStatus.SUITABLE_CANDIDATES_FOUND
+        elif final_candidates and all(
+            c.candidate_status in {CandidateStatus.INVALID, CandidateStatus.INCOMPLETE}
+            or c.post_maneuver_closest_approach.status == ClosestApproachStatus.PROPAGATION_FAILED
+            for c in final_candidates
+        ):
+            opt_status = OptimizationStatus.FAILED
+            warnings.append("No candidate produced a complete valid propagation.")
         elif final_candidates:
             opt_status = OptimizationStatus.NO_SUITABLE_CANDIDATE
         else:
@@ -1236,7 +1268,7 @@ def optimize_avoidance_maneuver(
             optimization_id=opt_id,
             status=opt_status,
             nominal_reference=nominal_ref,
-            candidates_generated=len(specs_phase1),
+            candidates_generated=len(final_candidates) + unprocessed_count,
             candidates_evaluated=len(final_candidates),
             candidates_completed=completed_count,
             candidates_failed_or_incomplete=failed_or_incomplete_count,

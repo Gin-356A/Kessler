@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -51,11 +51,7 @@ import { cn } from '@/lib/utils';
 import { useMissionControl } from '@/state/missionControlContext';
 import type { ConjunctionEvent } from '@/types/api';
 
-function toUtcIsoOffset(tcaIso: string, minutesBefore: number): string {
-  const ms = Date.parse(tcaIso);
-  if (!Number.isFinite(ms)) return new Date().toISOString();
-  return new Date(ms - minutesBefore * 60_000).toISOString();
-}
+import { presets, suggestions, toUtcIsoOffset, type Change } from '@/lib/maneuverSearch';
 
 export function ManeuversView() {
   const {
@@ -69,11 +65,11 @@ export function ManeuversView() {
     setConjunctionContext,
     setActiveTab,
     setManeuverLink,
-    latestManeuverAssessment,
+    latestManeuverAssessment: storedManeuverAssessment,
     setLatestManeuverAssessment,
-    latestManeuverSimulation,
+    latestManeuverSimulation: storedManeuverSimulation,
     setLatestManeuverSimulation,
-    latestOptimization,
+    latestOptimization: storedOptimization,
     setLatestOptimization,
   } = useMissionControl();
 
@@ -91,6 +87,18 @@ export function ManeuversView() {
   const [targetNoradId, setTargetNoradId] = useState<number | null>(
     conjunctionContext.primaryNoradId ?? nonDebrisCandidates[0]?.norad_cat_id ?? null,
   );
+  const latestManeuverAssessment = storedManeuverAssessment?.conjunction_event_id === activeEvent?.event_id &&
+    (!storedManeuverAssessment?.search_evidence || storedManeuverAssessment.search_evidence.requested.target_norad_id === targetNoradId)
+    ? storedManeuverAssessment : null;
+  const latestOptimization = storedOptimization?.search_evidence?.requested.conjunction_event_id === activeEvent?.event_id &&
+    storedOptimization?.search_evidence?.requested.target_norad_id === targetNoradId ? storedOptimization : null;
+  const latestManeuverSimulation = storedManeuverSimulation?.conjunction_event_id === activeEvent?.event_id &&
+    storedManeuverSimulation?.target_norad_id === targetNoradId ? storedManeuverSimulation : null;
+  const result = latestOptimization ?? latestManeuverAssessment;
+  const evidence = result?.search_evidence;
+  const requested = evidence?.requested;
+  const status = latestOptimization?.status ?? latestManeuverAssessment?.optimization_status ?? '';
+  const changes = evidence && activeEvent ? suggestions(evidence, activeEvent.tca_utc, status, Date.now()) : [];
   const [burnStartIso, setBurnStartIso] = useState<string>('');
   const [burnEndIso, setBurnEndIso] = useState<string>('');
   const [minDvInput, setMinDvInput] = useState<string>('0.05');
@@ -111,11 +119,11 @@ export function ManeuversView() {
     return Math.min(max, Math.max(min, n));
   };
 
-  const minDv = useMemo(() => parseNum(minDvInput, 0.05, 0.01, 100), [minDvInput]);
-  const maxDv = useMemo(() => parseNum(maxDvInput, 2, 0.05, 100), [maxDvInput]);
-  const targetSepKm = useMemo(() => parseNum(targetSepKmInput, 25, 1, 500), [targetSepKmInput]);
-  const evalHorizonHours = useMemo(() => parseNum(evalHorizonHoursInput, 4, 1, 72), [evalHorizonHoursInput]);
-  const maxCandidates = useMemo(() => Math.round(parseNum(maxCandidatesInput, 8, 1, 120)), [maxCandidatesInput]);
+  const minDv = Number(minDvInput);
+  const maxDv = Number(maxDvInput);
+  const targetSepKm = Number(targetSepKmInput);
+  const evalHorizonHours = Number(evalHorizonHoursInput);
+  const maxCandidates = Number(maxCandidatesInput);
   const simRadial = useMemo(() => parseNum(simRadialInput, 0, -100, 100), [simRadialInput]);
   const simAlongTrack = useMemo(() => parseNum(simAlongTrackInput, 0.5, -100, 100), [simAlongTrackInput]);
   const simCrossTrack = useMemo(() => parseNum(simCrossTrackInput, 0, -100, 100), [simCrossTrackInput]);
@@ -123,6 +131,8 @@ export function ManeuversView() {
   const [isAssessing, setIsAssessing] = useState(false);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [isSimulating, setIsSimulating] = useState(false);
+  const busy = isAssessing || isOptimizing || isSimulating;
+  const running = useRef(false);
   const [isCheckingExpiry, setIsCheckingExpiry] = useState(false);
   const [isRescreeningSpacecraft, setIsRescreeningSpacecraft] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -154,18 +164,24 @@ export function ManeuversView() {
       : activeEvent.object_a
     : undefined;
 
+  const simulatedHours = latestManeuverSimulation
+    ? (Date.parse(latestManeuverSimulation.simulation_end_utc) - Date.parse(latestManeuverSimulation.maneuver_time_utc)) / 3600000
+    : 0;
   const secondaryTraj = useOptionalTrajectory({
     noradId: secondaryObj?.norad_cat_id ?? null,
-    startTime: burnStartIso || null,
-    durationHours: Math.min(24, Math.max(2, Math.round(evalHorizonHours))),
+    startTime: latestManeuverSimulation?.maneuver_time_utc ?? null,
+    durationHours: Math.min(24, Math.max(2, Math.ceil(simulatedHours))),
     stepSeconds: 60,
-    enabled: Boolean(secondaryObj && burnStartIso && latestManeuverSimulation),
+    enabled: Boolean(secondaryObj && latestManeuverSimulation),
   });
 
   const applyBurnPreset = (startMinBefore: number, endMinBefore: number) => {
     if (!activeEvent) return;
     setBurnStartIso(toUtcIsoOffset(activeEvent.tca_utc, startMinBefore));
     setBurnEndIso(toUtcIsoOffset(activeEvent.tca_utc, endMinBefore));
+    if (startMinBefore >= 360) {
+      setEvalHorizonHoursInput(String(Math.max(evalHorizonHours || 0, startMinBefore / 60 + 2)));
+    }
   };
 
   const previewSimulation = async (
@@ -188,12 +204,20 @@ export function ManeuversView() {
       });
       setLatestManeuverSimulation(sim);
     } catch {
-      // Optional 3D trajectory overlay preview should not block primary assessment outcome
+      setErrorMsg('Search finished. Trajectory preview unavailable for this burn.');
     }
   };
 
   const handleApiError = (err: unknown, fallback: string) => {
     if (err instanceof KesslerApiError) {
+      if (err.status === 503) {
+        setErrorMsg('Orbital data or propagation unavailable. ' + err.detail);
+        return;
+      }
+      if (err.status === 422 || (err.status === 410 && /historical|evaluation reference/i.test(err.detail))) {
+        setErrorMsg('Invalid search parameters. ' + err.detail);
+        return;
+      }
       if (err.isGone || err.status === 410) {
         setExpiredResultNotice(
           'Previous maneuver or conjunction result expired (HTTP 410 after server cache lease). Re-run conjunction screening or click Re-run assessment below.',
@@ -210,28 +234,73 @@ export function ManeuversView() {
     setErrorMsg(err instanceof Error ? err.message : fallback);
   };
 
-  const handleRunAssessment = async () => {
-    if (!activeEvent || !targetNoradId || !secondaryObj) return;
+  const previewHours = (end: string | undefined, burn: string) =>
+    end ? (Date.parse(end) - Date.parse(burn)) / 3600000 : evalHorizonHours;
+  const draft = {
+    burn_window_start_utc: burnStartIso, burn_window_end_utc: burnEndIso,
+    evaluation_horizon_hours: evalHorizonHours, min_delta_v_m_s: minDv, max_delta_v_m_s: maxDv,
+    target_separation_km: targetSepKm, search_profile: searchProfile, max_candidates: maxCandidates,
+    dynamics_model: dynamicsModel,
+  };
+  const edited = requested && (evidence?.dynamics !== dynamicsModel ||
+    Object.entries(draft).some(([key, value]) => key !== 'dynamics_model' &&
+      (key.endsWith('_utc') ? Date.parse(String(value)) !== Date.parse(String(requested[key as keyof typeof requested]))
+        : requested[key as keyof typeof requested] !== value)));
+
+  const runSearch = async (optimize: boolean, change?: Change) => {
+    if (busy || running.current || !activeEvent || !targetNoradId || !secondaryObj) return;
+    const params = { ...draft, ...(change ? { [change.field]: change.value } : {}) };
+    const dates = [params.burn_window_start_utc, params.burn_window_end_utc] as const;
+    if (dates.some(d => !/(Z|[+-]\d\d:\d\d)$/i.test(d) || !Number.isFinite(Date.parse(d))) ||
+        Date.parse(dates[0]) > Date.parse(dates[1]) || Date.parse(dates[1]) >= Date.parse(activeEvent.tca_utc) ||
+        !(minDv > 0 && minDv <= maxDv && maxDv <= 100 && targetSepKm > 0 && Number.isFinite(targetSepKm)) ||
+        !(params.evaluation_horizon_hours > 0 && params.evaluation_horizon_hours <= 72) ||
+        !Number.isInteger(params.max_candidates) || params.max_candidates < 1 || params.max_candidates > 120) {
+      setErrorMsg('Invalid parameters. Check UTC offsets, pre-TCA window order, positive ordered ΔV bounds, target, horizon and candidate count.');
+      return;
+    }
+    const previousTarget = requested?.target_separation_km ?? Math.max(15, Number((activeEvent.minimum_separation_km + 5).toFixed(1)));
+    if ((targetSepKm < previousTarget || maxDv > (requested?.max_delta_v_m_s ?? 2) ||
+      minDv < (requested?.min_delta_v_m_s ?? 0.05)) && !window.confirm(
+      'Confirm mission approval for target ' + targetSepKm + ' km and ΔV ' + minDv + '–' + maxDv + ' m/s. Spacecraft limits are unverified.')) return;
+    running.current = true;
     setErrorMsg(null);
     setExpiredResultNotice(null);
-    setIsAssessing(true);
+    const setPending = optimize ? setIsOptimizing : setIsAssessing;
+    setPending(true);
     try {
-      const res = await assessManeuver({
-        conjunction_event_id: activeEvent.event_id,
-        target_norad_id: targetNoradId,
-        secondary_norad_id: secondaryObj.norad_cat_id,
-        burn_window_start_utc: burnStartIso,
-        burn_window_end_utc: burnEndIso,
-        evaluation_horizon_hours: evalHorizonHours,
-        min_delta_v_m_s: minDv,
-        max_delta_v_m_s: maxDv,
-        target_separation_km: targetSepKm,
-        search_profile: searchProfile,
-        max_candidates: maxCandidates,
-        max_wall_clock_seconds: 25,
-        dynamics_model: dynamicsModel,
+      const payload = {
+        ...params, permitted_directions: requested?.permitted_directions,
+        lead_time_seconds: requested?.lead_time_seconds,
+        conjunction_event_id: activeEvent.event_id, target_norad_id: targetNoradId,
+        secondary_norad_id: secondaryObj.norad_cat_id, max_wall_clock_seconds: 25,
         evaluation_reference_time_utc: latestScreening?.summary.evaluation_reference_time_utc ?? null,
-      });
+      };
+      if (optimize) {
+        const opt = await optimizeManeuver(payload);
+        if (!opt.search_evidence && opt.status === 'failed') {
+          setErrorMsg('Optimization failed. ' + opt.warnings.join(' '));
+          return;
+        }
+        setLatestOptimization(opt);
+        setLatestManeuverSimulation(null);
+        const chosen = opt.selected_balanced ?? opt.selected_min_dv;
+        if (chosen) {
+          setSimRadialInput(String(chosen.delta_v.radial_m_s));
+          setSimAlongTrackInput(String(chosen.delta_v.along_track_m_s));
+          setSimCrossTrackInput(String(chosen.delta_v.cross_track_m_s));
+          await previewSimulation(activeEvent.event_id, targetNoradId, chosen.burn_time_utc,
+            previewHours(opt.search_evidence?.assessment_end_utc, chosen.burn_time_utc), chosen.delta_v);
+        }
+        return;
+      }
+      const res = await assessManeuver(payload);
+      if (!res.search_evidence && res.optimization_status === 'failed') {
+        setErrorMsg('Assessment failed. ' + res.warnings.join(' '));
+        return;
+      }
+      setLatestOptimization(null);
+      setLatestManeuverSimulation(null);
       setLatestManeuverAssessment(res);
       setManeuverLink({
         resultId: res.result_id,
@@ -242,11 +311,11 @@ export function ManeuversView() {
         setSimRadialInput(String(Number(res.selected_delta_v.radial_m_s.toFixed(3))));
         setSimAlongTrackInput(String(Number(res.selected_delta_v.along_track_m_s.toFixed(3))));
         setSimCrossTrackInput(String(Number(res.selected_delta_v.cross_track_m_s.toFixed(3))));
-        void previewSimulation(
+        await previewSimulation(
           activeEvent.event_id,
           targetNoradId,
           res.selected_burn_time_utc,
-          evalHorizonHours,
+          previewHours(res.search_evidence?.assessment_end_utc, res.selected_burn_time_utc),
           {
             radial_m_s: res.selected_delta_v.radial_m_s,
             along_track_m_s: res.selected_delta_v.along_track_m_s,
@@ -257,59 +326,25 @@ export function ManeuversView() {
     } catch (err) {
       handleApiError(err, 'Maneuver assessment failed. Check inputs and backend connection.');
     } finally {
-      setIsAssessing(false);
+      setPending(false);
+      running.current = false;
     }
   };
 
-  const handleRunOptimize = async () => {
-    if (!activeEvent || !targetNoradId || !secondaryObj) return;
-    setErrorMsg(null);
-    setExpiredResultNotice(null);
-    setIsOptimizing(true);
-    try {
-      const opt = await optimizeManeuver({
-        conjunction_event_id: activeEvent.event_id,
-        target_norad_id: targetNoradId,
-        secondary_norad_id: secondaryObj.norad_cat_id,
-        burn_window_start_utc: burnStartIso,
-        burn_window_end_utc: burnEndIso,
-        evaluation_horizon_hours: evalHorizonHours,
-        min_delta_v_m_s: minDv,
-        max_delta_v_m_s: maxDv,
-        target_separation_km: targetSepKm,
-        search_profile: searchProfile,
-        max_candidates: Math.min(48, Math.max(8, maxCandidates * 2)),
-        max_wall_clock_seconds: 25,
-        dynamics_model: dynamicsModel,
-        evaluation_reference_time_utc: latestScreening?.summary.evaluation_reference_time_utc ?? null,
-      });
-      setLatestOptimization(opt);
-      const chosen = opt.selected_balanced ?? opt.selected_min_dv ?? opt.all_candidates[0];
-      if (chosen) {
-        setSimRadialInput(String(Number(chosen.delta_v.radial_m_s.toFixed(3))));
-        setSimAlongTrackInput(String(Number(chosen.delta_v.along_track_m_s.toFixed(3))));
-        setSimCrossTrackInput(String(Number(chosen.delta_v.cross_track_m_s.toFixed(3))));
-        void previewSimulation(
-          activeEvent.event_id,
-          targetNoradId,
-          chosen.burn_time_utc,
-          evalHorizonHours,
-          {
-            radial_m_s: chosen.delta_v.radial_m_s,
-            along_track_m_s: chosen.delta_v.along_track_m_s,
-            cross_track_m_s: chosen.delta_v.cross_track_m_s,
-          },
-        );
-      }
-    } catch (err) {
-      handleApiError(err, 'Pareto optimization failed.');
-    } finally {
-      setIsOptimizing(false);
-    }
+  const handleRunAssessment = () => runSearch(false);
+  const handleRunOptimize = () => runSearch(true);
+  const applyChange = (change: Change, rerun: boolean) => {
+    if (busy || edited || !requested) return;
+    if ((rerun || change.field.startsWith('burn')) &&
+      !window.confirm('Confirm ' + change.label + ' → ' + change.value + '. Verify mission limits before proceeding.')) return;
+    const setters = { max_candidates: setMaxCandidatesInput, burn_window_start_utc: setBurnStartIso,
+      burn_window_end_utc: setBurnEndIso, evaluation_horizon_hours: setEvalHorizonHoursInput };
+    setters[change.field](String(change.value));
+    if (rerun) void runSearch(Boolean(latestOptimization), change);
   };
 
   const handleQuickSimulate = async () => {
-    if (!activeEvent || !targetNoradId) return;
+    if (busy || !activeEvent || !targetNoradId) return;
     setErrorMsg(null);
     setExpiredResultNotice(null);
     setIsSimulating(true);
@@ -434,11 +469,10 @@ export function ManeuversView() {
   }, [latestManeuverSimulation]);
 
   const tradeSpacePoints = useMemo(() => {
-    if (latestOptimization && latestOptimization.all_candidates.length > 0) {
+    if (latestOptimization) {
       const selectedId =
-        latestManeuverAssessment?.selected_candidate?.candidate_id ??
         latestOptimization.selected_balanced?.candidate_id;
-      return latestOptimization.all_candidates.map((c) => ({
+      return latestOptimization.all_candidates.filter(c => c.post_maneuver_closest_approach.minimum_separation_km != null).map((c) => ({
         candidateId: c.candidate_id,
         deltaVMag: Number(c.delta_v.magnitude_m_s.toFixed(3)),
         achievedMissKm: Number((c.post_maneuver_closest_approach.minimum_separation_km ?? 0).toFixed(3)),
@@ -448,7 +482,7 @@ export function ManeuversView() {
       }));
     }
     if (!latestManeuverAssessment) return [];
-    const finalists = latestManeuverAssessment.evaluated_finalist_outcomes.map((f) => ({
+    const finalists = latestManeuverAssessment.evaluated_finalist_outcomes.filter(f => f.original_encounter_comparison?.maneuvered_separation_km != null).map((f) => ({
       candidateId: f.candidate_id,
       deltaVMag: Number(f.delta_v.magnitude_m_s.toFixed(3)),
       achievedMissKm:
@@ -462,7 +496,7 @@ export function ManeuversView() {
     }));
     if (
       finalists.length === 0 &&
-      latestManeuverAssessment.selected_candidate &&
+      latestManeuverAssessment.selected_candidate?.post_maneuver_closest_approach.minimum_separation_km != null &&
       latestManeuverAssessment.selected_delta_v
     ) {
       const miss =
@@ -532,7 +566,7 @@ export function ManeuversView() {
   }
 
   const displayDeltaV =
-    latestManeuverSimulation?.delta_v ?? latestManeuverAssessment?.selected_delta_v ?? null;
+    latestManeuverSimulation?.delta_v ?? (latestOptimization ? null : latestManeuverAssessment?.selected_delta_v) ?? null;
 
   const isNoSuitableCandidate =
     latestManeuverAssessment?.optimization_status === 'no_suitable_candidate' ||
@@ -559,7 +593,7 @@ export function ManeuversView() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              {latestManeuverAssessment ? (
+              {latestManeuverAssessment && !latestOptimization ? (
                 <Button size="sm" variant="default" disabled={isCheckingExpiry} onClick={handleVerifyStoredResult}>
                   <Clock className="h-4 w-4" aria-hidden="true" />
                   <span>{isCheckingExpiry ? 'Checking lease...' : 'Verify lease'}</span>
@@ -577,7 +611,7 @@ export function ManeuversView() {
               <Button
                 variant="primary"
                 size="md"
-                disabled={isAssessing || nonDebrisCandidates.length === 0}
+                disabled={busy || nonDebrisCandidates.length === 0}
                 title={
                   nonDebrisCandidates.length === 0
                     ? 'Bind a pair with at least one non-debris spacecraft to run burn assessment'
@@ -642,7 +676,7 @@ export function ManeuversView() {
                 <Select
                   id="maneuver-target"
                   value={targetNoradId ?? ''}
-                  disabled={nonDebrisCandidates.length === 0}
+                  disabled={busy || nonDebrisCandidates.length === 0}
                   onChange={(e) => setTargetNoradId(Number(e.target.value))}
                   className="w-full"
                 >
@@ -669,19 +703,15 @@ export function ManeuversView() {
             <section className="p-5 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-semibold text-[#0B1220]">Search envelope</h2>
-                <div className="flex gap-1.5">
-                  {[
-                    ['-90m', 90, 20],
-                    ['-75m', 75, 15],
-                    ['-120m', 120, 30],
-                  ].map(([lbl, s, e]) => (
+                <div className="flex flex-wrap gap-1.5">
+                  {presets.map(([s, e]) => (
                     <button
-                      key={lbl as string}
+                      key={s}
                       type="button"
-                      onClick={() => applyBurnPreset(s as number, e as number)}
+                      onClick={() => applyBurnPreset(s, e)}
                       className="min-h-10 rounded-lg border border-[#0B1220]/20 bg-[#FFFFFF] px-3 py-1 text-sm font-medium text-[#3B4558] hover:border-[#0B1220] hover:text-[#0B1220] cursor-pointer transition-colors"
                     >
-                      {lbl}
+                      -{s}m
                     </button>
                   ))}
                 </div>
@@ -712,7 +742,6 @@ export function ManeuversView() {
                     max={100}
                     value={minDvInput}
                     onChange={(e) => setMinDvInput(e.target.value)}
-                    onBlur={() => setMinDvInput(String(minDv))}
                   />
                 </div>
                 <div>
@@ -727,7 +756,6 @@ export function ManeuversView() {
                     max={100}
                     value={maxDvInput}
                     onChange={(e) => setMaxDvInput(e.target.value)}
-                    onBlur={() => setMaxDvInput(String(maxDv))}
                   />
                 </div>
                 <div>
@@ -741,7 +769,6 @@ export function ManeuversView() {
                     min={1}
                     value={targetSepKmInput}
                     onChange={(e) => setTargetSepKmInput(e.target.value)}
-                    onBlur={() => setTargetSepKmInput(String(targetSepKm))}
                   />
                 </div>
                 <div>
@@ -756,7 +783,6 @@ export function ManeuversView() {
                     max={72}
                     value={evalHorizonHoursInput}
                     onChange={(e) => setEvalHorizonHoursInput(e.target.value)}
-                    onBlur={() => setEvalHorizonHoursInput(String(evalHorizonHours))}
                   />
                 </div>
                 <div>
@@ -801,7 +827,6 @@ export function ManeuversView() {
                     max={120}
                     value={maxCandidatesInput}
                     onChange={(e) => setMaxCandidatesInput(e.target.value)}
-                    onBlur={() => setMaxCandidatesInput(String(maxCandidates))}
                   />
                 </div>
 
@@ -809,7 +834,7 @@ export function ManeuversView() {
                   variant="default"
                   size="sm"
                   className="w-full"
-                  disabled={isOptimizing || nonDebrisCandidates.length === 0}
+                  disabled={busy || nonDebrisCandidates.length === 0}
                   title={
                     nonDebrisCandidates.length === 0
                       ? 'Bind a pair with at least one non-debris spacecraft to compute Pareto frontier'
@@ -831,8 +856,7 @@ export function ManeuversView() {
                     Debris-on-debris pair — burns unavailable
                   </div>
                   <p className="leading-relaxed">
-                    Neither <strong className="text-[#0B1220]">{activeEvent.object_a.object_name}</strong> nor{' '}
-                    <strong className="text-[#0B1220]">{activeEvent.object_b.object_name}</strong> has thrusters for avoidance maneuvers.
+                    Both objects are classified as debris. No supported maneuver target is available.
                   </p>
                   <div className="flex flex-wrap gap-2">
                     {firstManeuverableEvent ? (
@@ -921,7 +945,7 @@ export function ManeuversView() {
                 variant="ink"
                 size="md"
                 className="w-full"
-                disabled={isSimulating || !targetNoradId || nonDebrisCandidates.length === 0}
+                disabled={busy || !targetNoradId || nonDebrisCandidates.length === 0}
                 title={
                   !targetNoradId || nonDebrisCandidates.length === 0
                     ? 'Select a non-debris spacecraft target to simulate a burn trajectory'
@@ -942,7 +966,7 @@ export function ManeuversView() {
                 className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#946200]/30 bg-[#FEF7E6] px-6 py-4 text-base text-[#946200]"
               >
                 <span>{expiredResultNotice}</span>
-                <Button size="sm" variant="warning" onClick={handleRunAssessment} disabled={isAssessing}>
+                <Button size="sm" variant="warning" onClick={handleRunAssessment} disabled={busy}>
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                   <span>Re-run assessment</span>
                 </Button>
@@ -966,7 +990,12 @@ export function ManeuversView() {
                   Baseline vs maneuvered 3D orbit comparison
                 </div>
                 {latestManeuverSimulation ? (
-                  <Badge tone="mint">{latestManeuverSimulation.integration_status}</Badge>
+                  <div className="text-sm">
+                    <Badge tone={latestManeuverSimulation.integration_status === 'completed' ? 'mint' : 'amber'}>
+                      {latestManeuverSimulation.integration_status}
+                    </Badge>
+                    <p>Simulated burn {latestManeuverSimulation.maneuver_time_utc} · {latestManeuverSimulation.freshness} · {latestManeuverSimulation.suitability_status}</p>
+                  </div>
                 ) : (
                   <Badge tone="neutral">Run simulation or assessment</Badge>
                 )}
@@ -1051,7 +1080,114 @@ export function ManeuversView() {
               </section>
             ) : null}
 
-            {latestManeuverAssessment ? (
+            {result && !evidence && status === 'failed' && (
+              <p role="alert">Optimization failed. {result.warnings.join(' ')}</p>
+            )}
+            {result && evidence && requested ? (
+              <section className="glass-panel-dense rounded-2xl p-5 space-y-2 text-sm break-words" aria-live="polite">
+                <h2 className="font-display text-lg font-semibold">
+                  {evidence.demonstration ? 'Archived demonstration' : 'Live'} · {latestOptimization ? 'Unscreened optimization' : 'Assessment'}
+                  {busy || edited || errorMsg ? ' · Previous results' : ''}
+                </h2>
+                {status === 'no_suitable_candidate' && latestOptimization &&
+                  <p>No suitable burn in this sample. Other solutions may exist.</p>}
+                <p>{status.replaceAll('_', ' ')} · {result.candidates_evaluated} tested at {evidence.burn_times_tested} times · {result.candidates_suitable} met primary constraints</p>
+                <p>Requested {requested.burn_window_start_utc} to {requested.burn_window_end_utc}</p>
+                <p>Effective {evidence.effective_start_utc} to {requested.burn_window_end_utc} · Assessed through {evidence.assessment_end_utc}</p>
+                <p>{requested.min_delta_v_m_s}–{requested.max_delta_v_m_s} m/s · Target {requested.target_separation_km} km · {requested.evaluation_horizon_hours} h from latest burn · {requested.search_profile} · up to {Math.min(requested.max_candidates, evidence.candidate_limit)} candidates · {evidence.dynamics}</p>
+                <p>RTN {requested.permitted_directions?.join(', ') ?? 'all modeled directions'} · Minimum lead {requested.lead_time_seconds ?? 0} s</p>
+                <p>Orbital freshness {evidence.freshness.join(' / ')}. No covariance. Risk scores are heuristic, not collision probabilities.</p>
+                <p>{Object.entries(evidence.outcomes).map(([k,v]) => k.replaceAll('_',' ') + ' ' + v).join(' · ')}</p>
+                {evidence.best_valid_minimum_km != null && <p>Largest validated pair minimum {evidence.best_valid_minimum_km.toFixed(3)} km</p>}
+                {!!evidence.omitted_dimensions.length && <p>Insufficient coverage · {evidence.omitted_dimensions.join(', ')}</p>}
+                {status === 'partial_search' && <p>Incomplete search. Resource limit reached.</p>}
+                {latestManeuverAssessment && !latestOptimization && !latestManeuverAssessment.secondary_screening &&
+                  latestManeuverAssessment.evaluated_finalist_outcomes.map(screen => (
+                    <p key={screen.candidate_id}>Finalist {screen.candidate_id.slice(0,8)} · {screen.final_status} · {screen.coverage.fully_assessed_objects} of {screen.coverage.eligible_objects} objects fully assessed</p>
+                  ))}
+                {result.warnings.map((w,i) => <p key={i} className="text-[#946200]">{w}</p>)}
+                {(latestOptimization || !latestManeuverAssessment?.secondary_screening) && <p>Secondary screening unverified. No global safety conclusion.</p>}
+                {['no_suitable_candidate','partial_search','failed'].includes(status) && <>
+                  <h3 className="font-display text-lg font-semibold">Suggested Parameter Changes</h3>
+                  <p>Propulsion and allowed directions are unverified. Keep mission separation limits in force.</p>
+                  {edited && <p>Inputs changed. Rerun to update suggestions.</p>}
+                  {!changes.length && <p>No supported parameter change. Review data quality, coverage and validation before retrying.</p>}
+                  {!edited && changes.map(c => <div key={c.field} className="rounded-xl border p-3 space-y-2">
+                    <strong>{c.label} · {requested[c.field]} → {c.value}</strong>
+                    <p>{c.reason.replaceAll('_', ' ')} {c.benefit} {c.cost}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" disabled={busy} onClick={() => applyChange(c,false)}>Apply</Button>
+                      <Button size="sm" disabled={busy} onClick={() => applyChange(c,true)}>Apply and Rerun</Button>
+                    </div>
+                  </div>)}
+                </>}
+              </section>
+            ) : null}
+
+            {tradeSpacePoints.length > 0 ? (
+              <section className="glass-panel-dense rounded-2xl px-6 py-5 space-y-3">
+                <div>
+                  <h3 className="font-display text-lg font-semibold text-[#0B1220]">
+                    ΔV trade space (m/s vs achieved miss km)
+                  </h3>
+                  <p className="text-sm text-[#3B4558]">
+                    Evaluated burn candidates {latestOptimization ? `(${latestOptimization.candidates_pareto_optimal} Pareto-optimal)` : ''}
+                  </p>
+                </div>
+                <div className="h-52 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ScatterChart margin={{ top: 8, right: 14, left: -8, bottom: 4 }}>
+                      <CartesianGrid stroke="rgba(11, 18, 32, 0.1)" strokeDasharray="3 3" />
+                      <XAxis
+                        type="number"
+                        dataKey="deltaVMag"
+                        name="ΔV Magnitude"
+                        unit=" m/s"
+                        tick={{ fontSize: 14, fill: DAYLIGHT.secondary }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        type="number"
+                        dataKey="achievedMissKm"
+                        name="Achieved Miss"
+                        unit=" km"
+                        tick={{ fontSize: 14, fill: DAYLIGHT.secondary }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <ZAxis range={[65, 135]} />
+                      <Tooltip
+                        content={({ payload }) => {
+                          const pt = payload?.[0]?.payload as (typeof tradeSpacePoints)[number] | undefined;
+                          if (!pt) return null;
+                          return (
+                            <div className="glass-popover rounded-xl px-4 py-2.5 text-sm text-[#0B1220]">
+                              <div className="font-semibold">Candidate {pt.candidateId.slice(0, 8)}</div>
+                              <div className="mt-1 text-sm text-[#3B4558] flex gap-4 tabular-nums">
+                                <span>ΔV {pt.deltaVMag} m/s</span>
+                                <span>Miss {pt.achievedMissKm} km</span>
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
+                      <Scatter data={tradeSpacePoints}>
+                        {tradeSpacePoints.map((pt) => (
+                          <Cell
+                            key={pt.candidateId}
+                            fill={pt.conflicts > 0 ? DAYLIGHT.debris : pt.pareto ? DAYLIGHT.primaryAction : DAYLIGHT.cobalt}
+                            stroke={pt.isSelected ? DAYLIGHT.text : '#FFFFFF'}
+                            strokeWidth={pt.isSelected ? 2.5 : 1}
+                          />
+                        ))}
+                      </Scatter>
+                    </ScatterChart>
+                  </ResponsiveContainer>
+                </div>
+              </section>
+            ) : null}
+            {latestManeuverAssessment && !latestOptimization ? (
               <div className="glass-panel-dense rounded-2xl overflow-hidden divide-y divide-[#0B1220]/12">
                 {isNoSuitableCandidate ? (
                   <div
@@ -1059,10 +1195,10 @@ export function ManeuversView() {
                     className="border-l-4 border-l-[#946200] bg-[#FEF7E6] px-6 py-4 text-base space-y-1.5"
                   >
                     <div className="font-semibold text-[#946200]">
-                      Valid scientific conclusion: no candidate satisfied constraints
+                      No suitable candidate found within the tested parameters
                     </div>
                     <p className="text-[#3B4558] leading-relaxed">
-                      None of the {latestManeuverAssessment.candidates_evaluated} tested burns achieved the {targetSepKm} km separation target without violating constraints. Try widening Max ΔV, extending the burn window, or lowering Target separation.
+                      This search evaluated {latestManeuverAssessment.candidates_evaluated} burns. Other solutions may exist.
                     </p>
                   </div>
                 ) : null}
@@ -1156,7 +1292,7 @@ export function ManeuversView() {
                     <div className="border-l-2 border-l-[#0B1220] pl-4 text-sm space-y-1">
                       <div className="flex items-center gap-3">
                         <span className="font-semibold text-[#0B1220]">DOP853 vs Analytic SGP4</span>
-                        <Badge tone="mint">{latestManeuverAssessment.model_disagreement.status}</Badge>
+                        <Badge tone={latestManeuverAssessment.model_disagreement.status === 'acceptable' ? 'mint' : 'amber'}>{latestManeuverAssessment.model_disagreement.status}</Badge>
                       </div>
                       <p className="text-[#3B4558]">{latestManeuverAssessment.model_disagreement.note}</p>
                     </div>
@@ -1174,72 +1310,8 @@ export function ManeuversView() {
                 </section>
 
                 <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[#0B1220]/12">
-                  {tradeSpacePoints.length > 0 ? (
-                    <section className="xl:col-span-5 px-6 py-5 space-y-3">
-                      <div>
-                        <h3 className="font-display text-lg font-semibold text-[#0B1220]">
-                          ΔV trade space (m/s vs achieved miss km)
-                        </h3>
-                        <p className="text-sm text-[#3B4558]">
-                          Evaluated burn candidates {latestOptimization ? `(${latestOptimization.candidates_pareto_optimal} Pareto-optimal)` : ''}
-                        </p>
-                      </div>
-                      <div className="h-52 w-full">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <ScatterChart margin={{ top: 8, right: 14, left: -8, bottom: 4 }}>
-                            <CartesianGrid stroke="rgba(11, 18, 32, 0.1)" strokeDasharray="3 3" />
-                            <XAxis
-                              type="number"
-                              dataKey="deltaVMag"
-                              name="ΔV Magnitude"
-                              unit=" m/s"
-                              tick={{ fontSize: 14, fill: DAYLIGHT.secondary }}
-                              axisLine={false}
-                              tickLine={false}
-                            />
-                            <YAxis
-                              type="number"
-                              dataKey="achievedMissKm"
-                              name="Achieved Miss"
-                              unit=" km"
-                              tick={{ fontSize: 14, fill: DAYLIGHT.secondary }}
-                              axisLine={false}
-                              tickLine={false}
-                            />
-                            <ZAxis range={[65, 135]} />
-                            <Tooltip
-                              content={({ payload }) => {
-                                const pt = payload?.[0]?.payload as (typeof tradeSpacePoints)[number] | undefined;
-                                if (!pt) return null;
-                                return (
-                                  <div className="glass-popover rounded-xl px-4 py-2.5 text-sm text-[#0B1220]">
-                                    <div className="font-semibold">Candidate {pt.candidateId.slice(0, 8)}</div>
-                                    <div className="mt-1 text-sm text-[#3B4558] flex gap-4 tabular-nums">
-                                      <span>ΔV {pt.deltaVMag} m/s</span>
-                                      <span>Miss {pt.achievedMissKm} km</span>
-                                    </div>
-                                  </div>
-                                );
-                              }}
-                            />
-                            <Scatter data={tradeSpacePoints}>
-                              {tradeSpacePoints.map((pt) => (
-                                <Cell
-                                  key={pt.candidateId}
-                                  fill={pt.conflicts > 0 ? DAYLIGHT.debris : pt.pareto ? DAYLIGHT.primaryAction : DAYLIGHT.cobalt}
-                                  stroke={pt.isSelected ? DAYLIGHT.text : '#FFFFFF'}
-                                  strokeWidth={pt.isSelected ? 2.5 : 1}
-                                />
-                              ))}
-                            </Scatter>
-                          </ScatterChart>
-                        </ResponsiveContainer>
-                      </div>
-                    </section>
-                  ) : null}
-
                   {latestManeuverAssessment.secondary_screening ? (
-                    <section className={cn('px-6 py-5 space-y-4', tradeSpacePoints.length > 0 ? 'xl:col-span-7' : 'xl:col-span-12')}>
+                    <section className="px-6 py-5 space-y-4 xl:col-span-12">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <h3 className="font-display text-lg font-semibold text-[#0B1220]">

@@ -1,0 +1,2 @@
+# Optional CUDA 13 wheel with the runtime libraries. Install after the CPU stack.
+cupy-cuda13x[ctk]==14.2.0

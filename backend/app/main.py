@@ -21,6 +21,7 @@ from app import config as app_config
 from app.config import API_VERSION, KESSLER_CORS_ORIGINS, KESSLER_DISABLE_DOCS
 from app.models.satellite import HealthResponse
 from app.routers.ai_router import router as ai_router
+from app.routers.compute_router import router as compute_router
 from app.routers.collision_router import router as collision_router
 from app.routers.knowledge_router import router as knowledge_router
 from app.routers.maneuver_router import router as maneuver_router
@@ -275,6 +276,7 @@ app.include_router(ai_router)
 app.include_router(satellite_router)
 app.include_router(orbit_router)
 app.include_router(collision_router)
+app.include_router(compute_router)
 app.include_router(risk_router)
 app.include_router(maneuver_router)
 app.include_router(knowledge_router)

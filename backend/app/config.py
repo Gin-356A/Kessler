@@ -15,6 +15,36 @@ from dotenv import load_dotenv
 
 # Load .env file if present (won't override existing env vars)
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+# Set before importing numerical services. Invalid compute overrides fail closed.
+COMPUTE_CORES = (getattr(os, "process_cpu_count", os.cpu_count)() or 1)
+COMPUTE_INVALID = False
+
+
+def _compute_limit(name, default, ceiling):
+    global COMPUTE_INVALID
+    try:
+        raw = os.getenv(name, "auto").strip().lower()
+        value = default if raw == "auto" else int(raw)
+        if 1 <= value <= ceiling:
+            return value
+    except ValueError:
+        pass
+    COMPUTE_INVALID = True
+    return default
+
+
+COMPUTE_JOBS = _compute_limit("KESSLER_COMPUTE_JOBS", min(2, max(1, COMPUTE_CORES // 4)), 8)
+COMPUTE_THREADS = _compute_limit("KESSLER_COMPUTE_THREADS", min(2, max(1, COMPUTE_CORES // (2 * COMPUTE_JOBS))), 32)
+COMPUTE_GPU_MIB = _compute_limit("KESSLER_GPU_MIB", 1024, 4096)
+COMPUTE_MIN_ELEMENTS = _compute_limit("KESSLER_GPU_MIN_ELEMENTS", 65536, 10000000)
+COMPUTE_MODE = os.getenv("KESSLER_COMPUTE_MODE", "auto").strip().lower()
+COMPUTE_ADMIN = os.getenv("KESSLER_COMPUTE_ADMIN", "").strip()
+if COMPUTE_INVALID or COMPUTE_MODE not in ("auto", "cpu", "gpu", "hybrid"):
+    COMPUTE_INVALID = True
+    COMPUTE_MODE = "cpu"
+for _name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMEXPR_NUM_THREADS", "BLIS_NUM_THREADS"):
+    os.environ[_name] = str(COMPUTE_THREADS)
+
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 
 
@@ -256,6 +286,9 @@ ORBIT_EPOCH_AGE_WARNING_DAYS: float = _parse_float_env(
 ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES: int = _parse_int_env(
     "ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES", "500000", minimum=1
 )
+FAST_SCREENING = _parse_bool_env("KESSLER_FAST_SCREENING", "1")
+FAST_SGP4 = _parse_bool_env("KESSLER_FAST_SGP4", "1")
+SENTINEL_STATE_CACHE_MIB = _parse_int_env("KESSLER_SENTINEL_STATE_CACHE_MIB", "64", minimum=0, maximum=256)
 ORBIT_BATCH_OBJECT_CHUNK_SIZE: int = _parse_int_env(
     "ORBIT_BATCH_OBJECT_CHUNK_SIZE", "100", minimum=1
 )
@@ -318,7 +351,7 @@ COLLISION_MAX_CANDIDATE_INTERVALS: int = _parse_int_env(
     "COLLISION_MAX_CANDIDATE_INTERVALS", "400000", minimum=100
 )
 COLLISION_MAX_CONCURRENT_SCREENINGS: int = _parse_int_env(
-    "COLLISION_MAX_CONCURRENT_SCREENINGS", "1", minimum=1
+    "COLLISION_MAX_CONCURRENT_SCREENINGS", "1", minimum=1, maximum=32
 )
 COLLISION_MAX_QUEUED_SCREENINGS: int = _parse_int_env(
     "COLLISION_MAX_QUEUED_SCREENINGS", "4", minimum=0

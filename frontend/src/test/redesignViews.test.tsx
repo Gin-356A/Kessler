@@ -1042,6 +1042,18 @@ describe('Kessler product-wide redesign verification', () => {
   it('handles HTTP 410 expired maneuver lease verification and calm no_suitable_candidate state', async () => {
     const expiredAssessment: FinalManeuverAssessmentResponse = {
       result_id: 'res-expired-1',
+      search_evidence: {
+        requested: {
+          conjunction_event_id: 'ev-abc12345', target_norad_id: 25544, secondary_norad_id: 34454,
+          burn_window_start_utc: '2026-12-03T17:15:00Z', burn_window_end_utc: '2026-12-03T18:15:00Z',
+          evaluation_horizon_hours: 4, min_delta_v_m_s: 0.05, max_delta_v_m_s: 2, target_separation_km: 15,
+          search_profile: 'default', max_candidates: 8, max_wall_clock_seconds: 25,
+        },
+        dynamics: 'central_plus_j2', demonstration: true, effective_start_utc: '2026-12-03T17:15:00Z',
+        assessment_end_utc: '2026-12-03T22:15:00Z', candidate_limit: 48, burn_times_tested: 3,
+        omitted_dimensions: [], outcomes: { suitable_below_target: 8 }, freshness: ['fresh','fresh'],
+        best_valid_minimum_km: 12,
+      },
       assessment_id: 'ass-exp-1',
       conjunction_event_id: 'ev-abc12345',
       dataset_id: 'ds-12345678',
@@ -1108,13 +1120,33 @@ describe('Kessler product-wide redesign verification', () => {
     renderWithProvider(<ExpiredHarness />);
     fireEvent.click(screen.getByRole('button', { name: 'Seed Expired Study' }));
 
-    expect(screen.getByText('Valid scientific conclusion: no candidate satisfied constraints')).toBeInTheDocument();
+    expect(screen.getByText('No suitable candidate found within the tested parameters')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Verify lease/i }));
     await waitFor(() => {
       expect(screen.getByText(/expired \(410\)\. Re-run assessment to refresh cache\./i)).toBeInTheDocument();
     });
     expect(screen.getByRole('button', { name: /Re-run assessment/i })).toBeInTheDocument();
+    expect(screen.getByText('Suggested Parameter Changes')).toBeInTheDocument();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(screen.getByLabelText('Max candidates')).toHaveValue(16);
+    fireEvent.change(screen.getByLabelText('Max candidates'), { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and Rerun' }));
+    expect(screen.getByLabelText('Max candidates')).toHaveValue(16);
+    expect(screen.getByRole('button', { name: /Optimizing/i })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run assessment' })).toBeEnabled());
+    const runs = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/maneuvers/assess');
+    expect(runs).toHaveLength(1);
+    expect(JSON.parse(String(runs[0]?.[1]?.body)).max_candidates).toBe(16);
+    expect(screen.getByText(/Previous results/)).toBeInTheDocument();
+    confirm.mockRestore();
+    for (const minutes of [75, 90, 120, 360, 540]) {
+      fireEvent.click(screen.getByRole('button', { name: '-' + minutes + 'm' }));
+      expect(screen.getByLabelText('Burn window start (UTC)')).toHaveValue(
+        new Date(Date.parse(expiredAssessment.original_tca_utc) - minutes * 60000).toISOString());
+    }
+    expect(screen.queryByRole('button', { name: '-720m' })).toBeNull();
   });
 
   it('reconciles HTTP 409 session version conflict cleanly in FlightDirectorView', async () => {

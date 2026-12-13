@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from app import config
+from app.services import compute_engine
 from app.models.collision import ConjunctionEvent
 from app.models.maneuver import DynamicsModelType, ManeuverDeltaVInput
 from app.models.satellite import SatelliteCategory, SatelliteRecord
@@ -97,6 +98,7 @@ def _golden_section_min_sep(fn, lo: float, hi: float, iters: int = 36) -> Tuple[
     return best_t, fn(best_t)
 
 
+@compute_engine.coordinated("sentinel_maneuver", lambda message: SentinelManeuverValidationError(message, 429))
 def test_manual_maneuver(
     req: SentinelManualManeuverRequest,
     *,
