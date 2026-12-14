@@ -650,7 +650,7 @@ class TestOptimizationOrchestration:
             max_candidates=12,
         )
         with (
-            patch.object(config, "OPTIMIZATION_CROSS_BURN_POS_TOL_KM", 1e-4),
+            patch.object(config, "OPTIMIZATION_CROSS_BURN_POS_TOL_KM", 1e-14),
             patch.object(optimization_service.orbit_service, "propagate_batch", side_effect=patched_prop),
         ):
             res = optimization_service.optimize_avoidance_maneuver(
@@ -661,3 +661,33 @@ class TestOptimizationOrchestration:
         assert len(inconsistent_cands) >= 1
         assert all(c.candidate_status == CandidateStatus.REQUIRES_ADDITIONAL_VALIDATION for c in inconsistent_cands)
         assert all(not c.is_pareto_optimal for c in inconsistent_cands)
+
+    def test_cross_burn_zero_impulse_continuity_both_dynamics(self):
+        from app.models.maneuver import DynamicsModelType
+
+        scr, ev, conj_eval, recs_all = self._setup_encounter(sep_km=1.0)
+        deb_idx = [i for i, r in enumerate(recs_all) if r.norad_cat_id == 34454][0]
+        patched_prop = self._make_patched_prop(optimization_service.orbit_service.propagate_batch, deb_idx, conj_eval)
+
+        req = OptimizationRequest(
+            target_norad_id=25544,
+            secondary_norad_id=34454,
+            conjunction_event_id=ev.event_id,
+            burn_window_start_utc=BASE_TIME,
+            burn_window_end_utc=BASE_TIME + timedelta(minutes=30),
+            evaluation_horizon_hours=4.0,
+            min_delta_v_m_s=0.5,
+            max_delta_v_m_s=5.0,
+            target_separation_km=3.0,
+            max_candidates=12,
+        )
+        for dyn in (DynamicsModelType.CENTRAL_PLUS_J2, DynamicsModelType.CENTRAL_GRAVITY_ONLY):
+            with patch.object(optimization_service.orbit_service, "propagate_batch", side_effect=patched_prop):
+                res = optimization_service.optimize_avoidance_maneuver(
+                    req, ev, scr.summary.completeness, BASE_TIME, dynamics_model=dyn
+                )
+            assert len(res.nominal_reference.burn_time_consistency) >= 2
+            assert all(b.consistent for b in res.nominal_reference.burn_time_consistency)
+            assert res.nominal_reference.cross_burn_max_position_disagreement_km < 1e-6
+            assert res.nominal_reference.cross_burn_max_separation_disagreement_km < 1e-6
+            assert all(b.position_diff_at_burn_km == 0.0 for b in res.nominal_reference.burn_time_consistency)

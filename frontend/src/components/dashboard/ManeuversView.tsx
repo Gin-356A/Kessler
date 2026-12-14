@@ -480,6 +480,56 @@ export function ManeuversView() {
     }
   };
 
+  const handleRescreenCompleteForTarget = async () => {
+    if (!targetNoradId || busy || isRescreeningSpacecraft) return;
+    setErrorMsg(null);
+    const generation = selection.current;
+    setIsRescreeningSpacecraft(true);
+    try {
+      const startIso =
+        latestScreening?.summary.evaluation_reference_time_utc ??
+        (clockMode === 'realtime'
+          ? realtimeAnchorMs !== null
+            ? new Date().toISOString()
+            : undefined
+          : backendReferenceTimeMs
+            ? new Date(backendReferenceTimeMs).toISOString()
+            : undefined);
+      const res = await fetchCollisionScreen({
+        mode: 'single_vs_all',
+        targetNoradId,
+        startTime: startIso,
+        horizonHours: 6,
+        thresholdKm: 25,
+        coarseStepSeconds: 60,
+        limit: 100,
+      });
+      if (generation !== selection.current) return;
+      setLatestScreening(res);
+      setDatasetIdentity(res.summary.dataset_id);
+      const secId = secondaryObj?.norad_cat_id;
+      const matchingEv =
+        (secId != null
+          ? res.events.find(
+              (e) =>
+                (e.object_a.norad_cat_id === targetNoradId && e.object_b.norad_cat_id === secId) ||
+                (e.object_b.norad_cat_id === targetNoradId && e.object_a.norad_cat_id === secId),
+            )
+          : undefined) ?? res.events[0];
+      if (matchingEv) {
+        bindConjunctionEvent(matchingEv);
+      } else {
+        setErrorMsg(
+          `Complete 6 h screening for NORAD ${targetNoradId} found no close approaches within 25 km. Open Conjunctions to adjust horizon or threshold.`,
+        );
+      }
+    } catch (err) {
+      if (generation === selection.current) handleApiError(err, 'Failed running complete Single-vs-All rescreening.');
+    } finally {
+      setIsRescreeningSpacecraft(false);
+    }
+  };
+
   const osculatingDiff = useMemo(() => {
     if (!latestManeuverSimulation) return null;
     const pre = computeOsculatingElementsFromGcrs(
@@ -546,6 +596,68 @@ export function ManeuversView() {
     }
     return list;
   }, [latestManeuverAssessment, secondaryFilter]);
+
+  const parentScreeningIncomplete =
+    latestScreening != null && latestScreening.summary.completeness !== 'complete';
+
+  const rejectionReasons = useMemo(() => {
+    const items: { label: string; detail: string }[] = [];
+    const outcomes = evidence?.outcomes ?? {};
+    const belowTarget = outcomes.suitable_below_target ?? 0;
+    const reqVal = outcomes.requires_additional_validation ?? 0;
+    const numFail =
+      (outcomes.unsuitable_failed_or_terminated ?? 0) +
+      (outcomes.unsuitable_insufficient_validation ?? 0) +
+      (outcomes.unsuitable_excessive_disagreement ?? 0) +
+      (outcomes.numerical_failure ?? 0);
+    if (belowTarget > 0) {
+      const targetVal = requested?.target_separation_km ?? targetSepKm;
+      const bestText =
+        evidence?.best_valid_minimum_km != null && evidence.best_valid_minimum_km < targetVal
+          ? ` (largest achieved ${evidence.best_valid_minimum_km.toFixed(3)} km vs ${targetVal} km target)`
+          : '';
+      items.push({
+        label: `Target separation not met (${belowTarget})`,
+        detail: `Evaluated burns were dynamically valid but remained below target separation${bestText}.`,
+      });
+    }
+    if (reqVal > 0) {
+      const causes: string[] = [];
+      if (parentScreeningIncomplete) causes.push('incomplete (PARTIAL) parent screening');
+      if (evidence?.freshness.some((f) => f !== 'fresh')) causes.push(`stale orbital data (${evidence.freshness.join(' / ')})`);
+      if (result?.warnings.some((w) => /disagreement|cross-burn/i.test(w))) causes.push('numerical/SGP4 model disagreement');
+      items.push({
+        label: `Additional validation required (${reqVal})`,
+        detail: causes.length
+          ? `Blocked by ${causes.join(', ')}.`
+          : 'Candidates required additional validation before operational consideration.',
+      });
+    }
+    if (numFail > 0) {
+      items.push({
+        label: `Numerical or model failure (${numFail})`,
+        detail: 'One or more candidate burns failed integration tolerances or exceeded model disagreement limits.',
+      });
+    }
+    if (
+      latestManeuverAssessment &&
+      !latestOptimization &&
+      (latestManeuverAssessment.final_status === 'screened_candidate_secondary_conflict' ||
+        latestManeuverAssessment.reason_codes.includes('SECONDARY_CONSTRAINT_VIOLATED'))
+    ) {
+      items.push({
+        label: 'Secondary collision risk',
+        detail: 'Primary-feasible finalists violated minimum separation against another catalog object during secondary screening.',
+      });
+    }
+    if (status === 'partial_search') {
+      items.push({
+        label: 'Candidate or time budget reached',
+        detail: 'Search terminated early at the configured candidate or wall-clock budget.',
+      });
+    }
+    return items;
+  }, [evidence, requested, targetSepKm, parentScreeningIncomplete, result, latestManeuverAssessment, latestOptimization, status]);
 
   if (!activeEvent) {
     return (
@@ -659,6 +771,26 @@ export function ManeuversView() {
           {showEnvelopeNotice ? (
             <div className="border-l-2 border-l-[#946200] bg-[#FEF7E6] px-4 py-3.5 text-base text-[#3B4558] leading-relaxed rounded-r-xl">
               <strong className="text-[#0B1220]">Maneuver Verification Envelope:</strong> Impulsive DOP853 burns use central gravity plus J2 perturbations initialized from public GP/OMM states. Finite burn durations, solar radiation pressure, drag uncertainty, and operational command uplinks are excluded.
+            </div>
+          ) : null}
+
+          {parentScreeningIncomplete ? (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-l-[#946200] bg-[#FEF7E6] px-4 py-3 text-sm text-[#3B4558] rounded-r-xl"
+            >
+              <div>
+                <strong className="text-[#946200]">Incomplete parent screening (PARTIAL):</strong>{' '}
+                Parent conjunction screening had incomplete coverage, which forces maneuver candidates to require additional validation. Run a complete Single-vs-All rescreen to refresh trusted evidence.
+              </div>
+              <Button
+                size="sm"
+                variant="default"
+                disabled={busy || isRescreeningSpacecraft || !targetNoradId}
+                onClick={handleRescreenCompleteForTarget}
+              >
+                {isRescreeningSpacecraft ? 'Rescreening...' : 'Rescreen Complete (6 h)'}
+              </Button>
             </div>
           ) : null}
         </section>
@@ -1125,6 +1257,20 @@ export function ManeuversView() {
                 <p>RTN {requested.permitted_directions?.join(', ') ?? 'all modeled directions'} · Minimum lead {requested.lead_time_seconds ?? 0} s</p>
                 <p>Orbital freshness {evidence.freshness.join(' / ')}. No covariance. Risk scores are heuristic, not collision probabilities.</p>
                 <p>{Object.entries(evidence.outcomes).map(([k,v]) => k.replaceAll('_',' ') + ' ' + v).join(' · ')}</p>
+                {rejectionReasons.length > 0 &&
+                  (['no_suitable_candidate', 'partial_search', 'failed'].includes(status) ||
+                    latestManeuverAssessment?.final_status === 'screened_candidate_secondary_conflict') ? (
+                  <div className="rounded-xl border border-[#946200]/25 bg-[#FEF7E6]/70 p-3 space-y-1.5" data-testid="rejection-breakdown">
+                    <div className="font-semibold text-[#946200]">Candidate Rejection Breakdown</div>
+                    <ul className="list-disc pl-5 space-y-1 text-[#3B4558]">
+                      {rejectionReasons.map((item) => (
+                        <li key={item.label}>
+                          <strong className="text-[#0B1220]">{item.label}:</strong> {item.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
                 {evidence.best_valid_minimum_km != null && <p>Largest validated pair minimum {evidence.best_valid_minimum_km.toFixed(3)} km</p>}
                 {!!evidence.omitted_dimensions.length && <p>Insufficient coverage · {evidence.omitted_dimensions.join(', ')}</p>}
                 {status === 'partial_search' && <p>Incomplete search. Resource limit reached.</p>}

@@ -101,6 +101,7 @@ _baseline_inflight: Dict[Tuple[Any, ...], _BaselineSlot] = {}
 _retained_solutions: Dict[int, Tuple[IntegratedOrbitSolution, int, int]] = {}
 _temporary_reserved_bytes: int = 0
 _context_evidence_leases: Dict[str, Optional[str]] = {}
+_canonical_derived_contexts: "OrderedDict[str, bool]" = OrderedDict()
 _released_context_instances: "OrderedDict[str, bool]" = OrderedDict()
 
 _concurrency_lock = threading.Lock()
@@ -760,6 +761,7 @@ def release_simulation_context(context: ImmutableSimulationContext) -> None:
         if cid in _released_context_instances:
             return
         lease_id = _context_evidence_leases.pop(cid, None)
+        _canonical_derived_contexts.pop(cid, None)
         _released_context_instances[cid] = True
         while len(_released_context_instances) > 4096:
             _released_context_instances.popitem(last=False)
@@ -786,6 +788,8 @@ def build_simulation_context(
     atol_vel_km_s: Optional[float] = None,
     max_step_seconds: Optional[float] = None,
     max_evaluations: Optional[int] = None,
+    initial_state_override: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    earth_symmetry_axis_override: Optional[Tuple[float, float, float]] = None,
 ) -> Tuple[ImmutableSimulationContext, SatelliteRecord]:
     if target_norad_id <= 0:
         raise InvalidParametersError("target_norad_id must be a positive integer.")
@@ -919,14 +923,29 @@ def build_simulation_context(
             raise
 
     try:
-        k_gcrs = compute_earth_symmetry_axis_gcrs(maneuver_utc)
-        sgp4_init = orbit_service.propagate_batch([target_rec], [maneuver_utc])
-        if not sgp4_init.validity_mask[0, 0]:
-            raise PropagationFailedError(
-                f"Failed to obtain valid initial SGP4 state for NORAD {target_norad_id} at {maneuver_utc.isoformat()}."
-            )
-        r0 = sgp4_init.positions_km[0, 0]
-        v0 = sgp4_init.velocities_km_s[0, 0]
+        if earth_symmetry_axis_override is not None:
+            k_gcrs = np.asarray(earth_symmetry_axis_override, dtype=np.float64)
+            if k_gcrs.shape != (3,) or not np.all(np.isfinite(k_gcrs)):
+                raise InvalidParametersError("earth_symmetry_axis_override must be a finite 3-vector.")
+            k_norm = float(np.linalg.norm(k_gcrs))
+            if not math.isfinite(k_norm) or abs(k_norm - 1.0) > 1e-4:
+                raise InvalidParametersError("earth_symmetry_axis_override must be a unit vector.")
+            k_gcrs = k_gcrs / k_norm
+        else:
+            k_gcrs = compute_earth_symmetry_axis_gcrs(maneuver_utc)
+        if initial_state_override is not None:
+            r0 = np.asarray(initial_state_override[0], dtype=np.float64)
+            v0 = np.asarray(initial_state_override[1], dtype=np.float64)
+            if r0.shape != (3,) or v0.shape != (3,):
+                raise InvalidParametersError("initial_state_override must contain 3-element position and velocity vectors.")
+        else:
+            sgp4_init = orbit_service.propagate_batch([target_rec], [maneuver_utc])
+            if not sgp4_init.validity_mask[0, 0]:
+                raise PropagationFailedError(
+                    f"Failed to obtain valid initial SGP4 state for NORAD {target_norad_id} at {maneuver_utc.isoformat()}."
+                )
+            r0 = sgp4_init.positions_km[0, 0]
+            v0 = sgp4_init.velocities_km_s[0, 0]
         validate_orbital_state(r0, v0, k_gcrs)
 
         eff_rtol = config.MANEUVER_SOLVER_RTOL if rtol is None else float(rtol)
@@ -1038,6 +1057,10 @@ def build_simulation_context(
         )
         with _baseline_lock:
             _context_evidence_leases[ctx_inst_id] = ev_lease_id
+            if initial_state_override is not None:
+                _canonical_derived_contexts[ctx_inst_id] = True
+                while len(_canonical_derived_contexts) > 4096:
+                    _canonical_derived_contexts.popitem(last=False)
         return ctx, target_rec
     except BaseException:
         if ev_lease_id is not None:
@@ -1138,7 +1161,9 @@ def _validate_context_at_boundary(context: ImmutableSimulationContext) -> Satell
         [s0.velocity_gcrs_km_s.vx_km_s, s0.velocity_gcrs_km_s.vy_km_s, s0.velocity_gcrs_km_s.vz_km_s],
         dtype=np.float64,
     )
-    if (
+    with _baseline_lock:
+        is_canonical_derived = context.context_instance_id in _canonical_derived_contexts
+    if not is_canonical_derived and (
         float(np.linalg.norm(r0 - sgp4_init.positions_km[0, 0])) > 1e-8
         or float(np.linalg.norm(v0 - sgp4_init.velocities_km_s[0, 0])) > 1e-11
     ):

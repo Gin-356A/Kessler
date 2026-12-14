@@ -546,6 +546,22 @@ def _resolve_maneuver_context(sel: GroundedContextSelection) -> ResolvedPhysicsC
 
         _fact(facts, "maneuver", "Maneuver Result ID", fa.result_id, "secondary_screening_service")
         _fact(facts, "maneuver", "Conjunction Event ID", fa.conjunction_event_id, "secondary_screening_service")
+        target_nid = (
+            fa.secondary_screening.target_norad_id
+            if fa.secondary_screening is not None
+            else (fa.search_evidence.requested.target_norad_id if fa.search_evidence is not None else None)
+        )
+        if target_nid is not None:
+            enc = fa.original_catalog_encounter
+            target_obj = enc.object_a if enc.object_a.norad_cat_id == target_nid else enc.object_b
+            sec_obj = enc.object_b if target_obj is enc.object_a else enc.object_a
+            _fact(
+                facts,
+                "maneuver",
+                "Maneuver Target & Secondary Spacecraft",
+                f"{target_obj.object_name} (NORAD {target_obj.norad_cat_id}) avoiding {sec_obj.object_name} (NORAD {sec_obj.norad_cat_id})",
+                "secondary_screening_service",
+            )
         _fact(facts, "maneuver", "Capability Status", fa.capability_status.value, "secondary_screening_service")
         _fact(facts, "maneuver", "Final Assessment Status", fa.final_status.value, "secondary_screening_service")
         _fact(facts, "optimization", "Optimization Status", fa.optimization_status.value, "secondary_screening_service")
@@ -631,7 +647,7 @@ def _resolve_maneuver_context(sel: GroundedContextSelection) -> ResolvedPhysicsC
             and (fa.secondary_screening is None or fa.secondary_screening.completeness == "complete")
             else PhysicsCompletenessState.PARTIAL
         )
-        recon_ok = fa.secondary_screening is None or bool(fa.secondary_screening.is_reconstruction_consistent)
+        recon_ok = fa.secondary_screening is None or bool(fa.secondary_screening.reconstruction_consistency_passed)
         sec_comp_ok = fa.secondary_screening is None or fa.secondary_screening.completeness == "complete"
         suit_ok = fa.candidate_suitability is None or fa.candidate_suitability.value == "suitable_for_further_assessment"
         scr_comp_ok = fa.screening_completeness == ScreeningCompleteness.COMPLETE

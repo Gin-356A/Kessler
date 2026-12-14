@@ -1,0 +1,177 @@
+{
+  "demo_id": "archived_starlink_2099_2040_2026_12_14",
+  "label": "Historical Demonstration \u2014 STARLINK-2099 vs STARLINK-2040 (Dec 14, 2026)",
+  "description": "Genuine historical conjunction between STARLINK-2099 (NORAD 47379) and STARLINK-2040 (NORAD 47656) from the December 14, 2026 CelesTrak orbital snapshot, paired with verified zero-conflict avoidance maneuver parameters (0.394 m/s retrograde burn -> 3.584 km separation).",
+  "source_dataset_id": "0b2da52b4eb309eb",
+  "reference_time_utc": "2026-12-14T07:00:00Z",
+  "screening_parameters": {
+    "mode": "single_vs_all",
+    "target_norad_id": 47379,
+    "threshold_km": 25.0,
+    "duration_hours": 6.0,
+    "step_seconds": 60.0
+  },
+  "verified_maneuver_parameters": {
+    "target_norad_id": 47379,
+    "secondary_norad_id": 47656,
+    "target_separation_km": 2.0,
+    "min_delta_v_m_s": 0.05,
+    "max_delta_v_m_s": 1.0,
+    "evaluation_horizon_hours": 4.0,
+    "dynamics_model": "central_plus_j2",
+    "max_candidates": 24,
+    "expected_selected_delta_v_m_s": 0.3938,
+    "expected_post_maneuver_separation_km": 3.5837,
+    "expected_secondary_conflicts": 0
+  },
+  "expected_event": {
+    "event_id": "ad7ac416e67a67dd",
+    "dataset_id": "0b2da52b4eb309eb",
+    "tca_utc": "2026-12-14T12:33:26.962912Z",
+    "minimum_separation_km": 0.5440591087220542,
+    "relative_speed_km_s": 3.7766591757798933,
+    "relative_position_gcrs_km": {
+      "x_km": 0.48381842214996595,
+      "y_km": -0.21205617096802598,
+      "z_km": 0.13020072398467164
+    },
+    "relative_velocity_gcrs_km_s": {
+      "vx_km_s": -0.6405034146452424,
+      "vy_km_s": -2.8956848891220073,
+      "vz_km_s": -2.338358169472914,
+      "speed_km_s": 3.7766591757798933
+    },
+    "time_until_tca_seconds": 20006.962912,
+    "has_passed": false,
+    "refinement_status": "converged",
+    "achieved_tolerance_seconds": 0.003398278903386398,
+    "is_boundary_constrained": false,
+    "object_a": {
+      "object_name": "STARLINK-2099",
+      "norad_cat_id": 47379,
+      "category": "starlink",
+      "orbital_epoch_utc": "2026-12-13T18:10:03.713952Z",
+      "retrieved_at_utc": "2026-12-14T05:30:28.771148Z",
+      "position_gcrs_km": {
+        "x_km": 891.2942705312596,
+        "y_km": 4136.818249440572,
+        "z_km": -5373.629050422517
+      },
+      "velocity_gcrs_km_s": {
+        "vx_km_s": -6.898848828703989,
+        "vy_km_s": 3.0300759909989474,
+        "vz_km_s": 1.1862784513964797,
+        "speed_km_s": 7.627760630538054
+      },
+      "orbital_element_age_at_tca_seconds": 66203.24896,
+      "freshness": "fresh",
+      "data_source_status": "persisted"
+    },
+    "object_b": {
+      "object_name": "STARLINK-2040",
+      "norad_cat_id": 47656,
+      "category": "starlink",
+      "orbital_epoch_utc": "2026-12-13T19:49:27.028992Z",
+      "retrieved_at_utc": "2026-12-14T05:30:28.771148Z",
+      "position_gcrs_km": {
+        "x_km": 891.7780889534096,
+        "y_km": 4136.606193269604,
+        "z_km": -5373.4988496985325
+      },
+      "velocity_gcrs_km_s": {
+        "vx_km_s": -7.5393522433492315,
+        "vy_km_s": 0.13439110187694017,
+        "vz_km_s": -1.1520797180764342,
+        "speed_km_s": 7.628052234637742
+      },
+      "orbital_element_age_at_tca_seconds": 60239.93392,
+      "freshness": "fresh",
+      "data_source_status": "persisted"
+    },
+    "warnings": []
+  },
+  "records": [
+    {
+      "object_name": "STARLINK-2099",
+      "norad_cat_id": 47379,
+      "object_id": "2021-005AG",
+      "category": "starlink",
+      "epoch": "2026-12-13T18:10:03.713952",
+      "inclination": 53.1577,
+      "eccentricity": 0.00029064,
+      "ra_of_asc_node": 153.5751,
+      "arg_of_pericenter": 167.938,
+      "mean_anomaly": 192.1694,
+      "mean_motion": 15.36528167,
+      "bstar": 0.00097124677,
+      "retrieved_at": "2026-12-14T05:30:28.771148Z",
+      "source_provider": "celestrak",
+      "source_category": "GROUP_starlink",
+      "freshness": "fresh",
+      "skyfield_valid": true,
+      "imported": false,
+      "object_type": null,
+      "operational_status": null,
+      "raw_omm": {
+        "OBJECT_NAME": "STARLINK-2099",
+        "OBJECT_ID": "2021-005AG",
+        "EPOCH": "2026-12-13T18:10:03.713952",
+        "MEAN_MOTION": "15.36528167",
+        "ECCENTRICITY": ".00029064",
+        "INCLINATION": "53.1577",
+        "RA_OF_ASC_NODE": "153.5751",
+        "ARG_OF_PERICENTER": "167.9380",
+        "MEAN_ANOMALY": "192.1694",
+        "EPHEMERIS_TYPE": "0",
+        "CLASSIFICATION_TYPE": "U",
+        "NORAD_CAT_ID": "47379",
+        "ELEMENT_SET_NO": "999",
+        "REV_AT_EPOCH": "32650",
+        "BSTAR": ".97124677E-3",
+        "MEAN_MOTION_DOT": ".34908E-3",
+        "MEAN_MOTION_DDOT": "0"
+      }
+    },
+    {
+      "object_name": "STARLINK-2040",
+      "norad_cat_id": 47656,
+      "object_id": "2021-012AN",
+      "category": "starlink",
+      "epoch": "2026-12-13T19:49:27.028992",
+      "inclination": 53.1572,
+      "eccentricity": 0.00039369,
+      "ra_of_asc_node": 189.2797,
+      "arg_of_pericenter": 159.3689,
+      "mean_anomaly": 200.7474,
+      "mean_motion": 15.3647905,
+      "bstar": 0.00078739186,
+      "retrieved_at": "2026-12-14T05:30:28.771148Z",
+      "source_provider": "celestrak",
+      "source_category": "GROUP_starlink",
+      "freshness": "fresh",
+      "skyfield_valid": true,
+      "imported": false,
+      "object_type": null,
+      "operational_status": null,
+      "raw_omm": {
+        "OBJECT_NAME": "STARLINK-2040",
+        "OBJECT_ID": "2021-012AN",
+        "EPOCH": "2026-12-13T19:49:27.028992",
+        "MEAN_MOTION": "15.36479050",
+        "ECCENTRICITY": ".00039369",
+        "INCLINATION": "53.1572",
+        "RA_OF_ASC_NODE": "189.2797",
+        "ARG_OF_PERICENTER": "159.3689",
+        "MEAN_ANOMALY": "200.7474",
+        "EPHEMERIS_TYPE": "0",
+        "CLASSIFICATION_TYPE": "U",
+        "NORAD_CAT_ID": "47656",
+        "ELEMENT_SET_NO": "999",
+        "REV_AT_EPOCH": "32308",
+        "BSTAR": ".78739186E-3",
+        "MEAN_MOTION_DOT": ".28159E-3",
+        "MEAN_MOTION_DDOT": "0"
+      }
+    }
+  ]
+}

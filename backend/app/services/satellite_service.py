@@ -97,17 +97,23 @@ class _CacheEntry:
         self.generation: int = 0
 
     @property
+    def _reference_now_utc(self) -> datetime:
+        if config.KESSLER_OFFLINE_MODE and config.KESSLER_DEMO_REFERENCE_TIME is not None:
+            return config.KESSLER_DEMO_REFERENCE_TIME
+        return datetime.now(timezone.utc)
+
+    @property
     def is_expired(self) -> bool:
         if self.last_retrieved_at is None:
             return True
-        age = (datetime.now(timezone.utc) - self.last_retrieved_at).total_seconds()
+        age = (self._reference_now_utc - self.last_retrieved_at).total_seconds()
         return age >= CACHE_DURATION_SECONDS
 
     @property
     def age_seconds(self) -> float:
         if self.last_retrieved_at is None:
             return float("inf")
-        return (datetime.now(timezone.utc) - self.last_retrieved_at).total_seconds()
+        return (self._reference_now_utc - self.last_retrieved_at).total_seconds()
 
     @property
     def in_failure_cooldown(self) -> bool:

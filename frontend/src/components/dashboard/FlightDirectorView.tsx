@@ -221,7 +221,7 @@ export function FlightDirectorView({
       const msg =
         err instanceof KesslerApiError
           ? err.isRateLimited
-            ? `Flight Director rate limited (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before sending again.`
+            ? `${err.detail || 'Flight Director capacity busy'} (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before sending again.`
             : err.isConflict
               ? 'Session version conflict (HTTP 409). Reset session or inspect latest state before retrying.'
               : err.detail

@@ -754,6 +754,7 @@ def optimize_avoidance_maneuver(
                 continue
 
             b_hor_h = (obs_end - bt).total_seconds() / 3600.0
+            r_bt, v_bt = canonical_handle.evaluate_baseline_at(bt)
             b_ctx, _ = maneuver_service.build_simulation_context(
                 target_norad_id=request.target_norad_id,
                 maneuver_time_utc=bt,
@@ -763,6 +764,8 @@ def optimize_avoidance_maneuver(
                 conjunction=conjunction,
                 conjunction_screening_completeness=conjunction_screening_completeness,
                 post_tca_observation_hours=post_tca_hours,
+                initial_state_override=(r_bt, v_bt),
+                earth_symmetry_axis_override=canonical_ctx.dynamics.earth_symmetry_axis_gcrs,
             )
             ctx_by_burn[bt] = b_ctx
             created_contexts.append(b_ctx)

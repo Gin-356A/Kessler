@@ -85,7 +85,7 @@ def evaluate_modeled_constraints(fa: FinalManeuverAssessmentResponse) -> Modeled
     recon_ok = bool(
         fa.assessment_completeness in ("complete", "first_acceptable_selected", "complete_multi_finalist")
         and fa.representation_consistent_improvement_km is not None
-        and (fa.secondary_screening is None or bool(fa.secondary_screening.is_reconstruction_consistent))
+        and (fa.secondary_screening is None or bool(fa.secondary_screening.reconstruction_consistency_passed))
     )
     if not recon_ok:
         unresolved.append("reconstruction_consistency_unconfirmed")
