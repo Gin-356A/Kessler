@@ -286,7 +286,7 @@ export function ManeuversView() {
     const previousTarget = requested?.target_separation_km ?? Math.max(15, Number((activeEvent.minimum_separation_km + 5).toFixed(1)));
     if ((targetSepKm < previousTarget || maxDv > (requested?.max_delta_v_m_s ?? 2) ||
       minDv < (requested?.min_delta_v_m_s ?? 0.05)) && !window.confirm(
-      'Confirm mission approval for target ' + targetSepKm + ' km and ΔV ' + minDv + '–' + maxDv + ' m/s. Spacecraft limits are unverified.')) return;
+      'Use these hypothetical simulation limits? Target ' + targetSepKm + ' km and ΔV ' + minDv + '–' + maxDv + ' m/s. Spacecraft capability is unverified. This does not authorize a burn.')) return;
     running.current = true;
     setPreviewError(null);
     setErrorMsg(null);
@@ -897,6 +897,12 @@ export function ManeuversView() {
                     Burn window end (UTC)
                   </label>
                   <Input id="burn-end" value={burnEndIso} onChange={(e) => setBurnEndIso(e.target.value)} />
+                  {latestScreening?.summary.reference_time_mode !== 'fixed_demo' &&
+                    Date.parse(burnStartIso) <= Date.now() && (
+                    <p role="status" className="mt-1 text-sm text-amber-800">
+                      The window has already started. Choose future burn times or a later encounter for a live assessment.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="min-dv" className="block text-sm font-medium text-[#3B4558] mb-1.5">
