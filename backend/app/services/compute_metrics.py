@@ -87,6 +87,9 @@ def device(bus):
         if rc:
             return {}
         data = {}
+        name = ct.create_string_buffer(128)
+        if not _nvml.nvmlDeviceGetName(handle, name, len(name)):
+            data["name"] = name.value.decode(errors="replace")
         mem, util, temp = _Memory(), (ct.c_uint * 2)(), ct.c_uint()
         if not _nvml.nvmlDeviceGetMemoryInfo(handle, ct.byref(mem)):
             data.update(free_vram_mib=mem.free // MIB, used_vram_mib=mem.used // MIB,

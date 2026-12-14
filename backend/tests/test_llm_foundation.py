@@ -43,6 +43,11 @@ def _valid_model_json(summary: str = "TCA explanation", basis: str = "general_kn
     )
 
 
+@pytest.fixture(autouse=True)
+def _host_capacity(monkeypatch):
+    monkeypatch.setattr("app.services.compute_metrics.memory", lambda: (16000, 8000))
+
+
 def _make_settings(**kwargs) -> AISettings:
     base = dict(
         enabled=True,
@@ -189,8 +194,10 @@ def test_prompt_boundaries_and_server_owned_metadata():
 
 def test_ollama_probe_and_native_structured_generation_via_httpx_mock():
     def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
         if request.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": "qwen2.5:7b-instruct"}]})
+            return httpx.Response(200, json={"models": [{"size": 1000000, "name": "qwen2.5:7b-instruct"}]})
         if request.url.path == "/api/show":
             return httpx.Response(200, json={"model_info": {"qwen2.context_length": 8192}})
         if request.url.path == "/api/chat":
@@ -343,6 +350,10 @@ def test_oversized_response_context_budget_retry_and_saturation():
         assert r_ctx.error is not None and r_ctx.error.code == AIErrorCode.CONTEXT_OVERFLOW
 
         def _oversize_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [
+                    {"name": name, "size": 1000000, "context_length": 4096}
+                    for name in ("qwen3:4b", "qwen2.5:7b-instruct")]})
             return httpx.Response(200, content=b"x" * 2048)
 
         s_small_bytes = _make_settings(max_response_bytes=1024)
@@ -358,6 +369,10 @@ def test_oversized_response_context_budget_retry_and_saturation():
         attempts = {"n": 0}
 
         def _rate_limit_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [
+                    {"name": name, "size": 1000000, "context_length": 4096}
+                    for name in ("qwen3:4b", "qwen2.5:7b-instruct")]})
             attempts["n"] += 1
             if attempts["n"] == 1:
                 return httpx.Response(429, headers={"Retry-After": "0.01"}, json={"error": "rate limit"})
@@ -481,8 +496,10 @@ def test_thinking_mode_controls_and_reasoning_separation():
     captured_payloads: list[dict] = []
 
     def _qwen3_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
         if request.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]})
+            return httpx.Response(200, json={"models": [{"size": 1000000, "name": "qwen3:4b"}]})
         if request.url.path == "/api/show":
             return httpx.Response(
                 200,
@@ -550,8 +567,10 @@ def test_thinking_mode_controls_and_reasoning_separation():
             assert captured_payloads[-1]["think"] is True
 
         def _non_thinking_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": []})
             if request.url.path == "/api/tags":
-                return httpx.Response(200, json={"models": [{"name": "llama3.2:3b"}]})
+                return httpx.Response(200, json={"models": [{"size": 1000000, "name": "llama3.2:3b"}]})
             if request.url.path == "/api/show":
                 return httpx.Response(200, json={"capabilities": ["completion"], "thinking": {"values": [False]}})
             if request.url.path == "/api/chat":
@@ -601,6 +620,10 @@ def test_thinking_mode_controls_and_reasoning_separation():
 def test_truncation_reasoning_only_and_capability_verification_isolation():
     async def _run():
         def _trunc_reasoning_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [
+                    {"name": name, "size": 1000000, "context_length": 4096}
+                    for name in ("qwen3:4b", "qwen2.5:7b-instruct")]})
             return httpx.Response(
                 200,
                 json={
@@ -632,6 +655,10 @@ def test_truncation_reasoning_only_and_capability_verification_isolation():
             assert llm_service._active_requests == 0
 
         def _reasoning_only_stop_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": [
+                    {"name": name, "size": 1000000, "context_length": 4096}
+                    for name in ("qwen3:4b", "qwen2.5:7b-instruct")]})
             return httpx.Response(
                 200,
                 json={

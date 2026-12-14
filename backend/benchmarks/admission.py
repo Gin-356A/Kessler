@@ -34,7 +34,10 @@ def run(hours):
     req = CollisionJobSubmitRequest(mode=ScreeningMode.ALL_PAIRS, start_time=START,
         horizon_hours=hours, coarse_step_seconds=60, threshold_km=25, limit=1000)
     free = minimum = compute_metrics.memory()[1]
-    print("Available MiB", free, flush=True)
+    from app.services.compute_engine import accelerator
+    initial = compute_metrics.device(accelerator.bus or 0)
+    peak = initial.get("used_vram_mib")
+    print("Available MiB", free, "Initial device", initial, flush=True)
     with patch.object(cs.satellite_service, "capture_dataset_snapshot_with_token", lambda: snapshot):
         wall, cpu = time.perf_counter(), time.process_time()
         status, code = manager.submit_job(req)
@@ -42,7 +45,11 @@ def run(hours):
         while status.status.value in ("queued", "running", "cancelling"):
             time.sleep(.1)
             minimum = min(minimum, compute_metrics.memory()[1])
+            device = compute_metrics.device(accelerator.bus or 0)
+            if "used_vram_mib" in device:
+                peak = max(peak or 0, device["used_vram_mib"])
             status = manager.get_status(status.job_id)
+        print("Sampled device peak MiB", peak, flush=True)
         print(status.status, status.error, "wall", time.perf_counter()-wall, "cpu", time.process_time()-cpu,
               "min free", minimum, _get_win_peak_memory_mb(), flush=True)
         result = manager.get_result(status.job_id)

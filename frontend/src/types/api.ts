@@ -276,6 +276,12 @@ export interface ComputeJob {
   reason: string | null;
   duration_ms: number;
   gpu_batches: number;
+  kernel_ms?: number;
+  stages?: string[];
+  peak_batch?: number;
+  retries?: number;
+  window_samples?: number;
+  host_budget_mib?: number;
   peak_pool_mib: number;
   transfer_ms: number;
   objects: number;

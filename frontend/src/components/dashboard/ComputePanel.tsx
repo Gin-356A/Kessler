@@ -8,6 +8,10 @@ type Status = {
   mode: string; effective: string; locked: boolean; invalid: boolean;
   cuda: string; name?: string; cupy: boolean; error?: string; cooldown_s: number;
   cores: number; threads: number; jobs: number; workers: number; budget_mib: number;
+  free_vram_mib?: number; queued?: number; reserved_mib?: number;
+  ollama?: { model?: string; placement: string; configured_ctx?: number; ctx?: number;
+    queued: number; reason?: string; tps?: number; duration_ms?: number; load_ms?: number };
+  ollama_active?: boolean; last_success_ms?: number | null;
   host_cpu?: number; process_cpu?: number; ram_mib?: number; free_ram_mib?: number;
   device_gpu?: number; used_vram_mib?: number; total_vram_mib?: number; temperature_c?: number;
   pool_used?: number; pool_reserved?: number; active: ComputeJob[]; last?: ComputeJob | null;
@@ -73,6 +77,7 @@ function ComputeControls() {
             <strong>Host and device</strong>
             <p>CPU {metric(s.host_cpu)} · {s.cores} logical cores</p>
             <p>RAM {s.ram_mib && s.free_ram_mib != null ? (s.ram_mib - s.free_ram_mib) + ' / ' + s.ram_mib + ' MiB' : 'Unavailable'}</p>
+            <p>Available RAM {metric(s.free_ram_mib, ' MiB')} / Dedicated VRAM free {metric(s.free_vram_mib, ' MiB')}</p>
             <p>GPU {metric(s.device_gpu)} · {metric(s.temperature_c, ' °C')}</p>
             <p>VRAM {s.used_vram_mib != null ? s.used_vram_mib + ' / ' + s.total_vram_mib + ' MiB' : 'Unavailable'}</p>
           </div>
@@ -80,6 +85,15 @@ function ComputeControls() {
             <strong>Kessler process</strong>
             <p>CPU {metric(s.process_cpu)} · {s.threads} native threads per pool</p>
             <p>{s.jobs} job slots · {s.workers} collision workers</p>
+            <p>{s.queued ?? 0} waiting / {s.reserved_mib ?? 0} MiB reserved {s.ollama_active && '/ Ollama generating'}</p>
+            {s.ollama && <div>
+              <strong>Ollama {s.ollama.model}</strong>
+              <p>Last placement {s.ollama.placement} / {s.ollama.queued} queued</p>
+              {s.ollama.ctx && <p>Context {s.ollama.ctx} / {s.ollama.configured_ctx} configured</p>}
+              {s.ollama.duration_ms != null && <p>{metric(s.ollama.tps, ' tokens/s')} / {s.ollama.duration_ms} ms including {metric(s.ollama.load_ms, ' ms')} load</p>}
+              {s.ollama.reason && <p>{s.ollama.reason}</p>}
+            </div>}
+            {s.last_success_ms != null && <p>Last success {s.last_success_ms.toFixed(1)} ms</p>}
             <p>GPU budget {s.budget_mib} MiB</p>
             <p>Pool used {metric(s.pool_used, ' B')} · reserved {metric(s.pool_reserved, ' B')}</p>
           </div>
@@ -88,6 +102,11 @@ function ComputeControls() {
             <strong>Last calculation · {s.last.state}</strong>
             <p>{s.last.kind.replaceAll('_',' ')} · {s.last.duration_ms.toFixed(1)} ms</p>
             <p>{s.last.mode} requested · {s.last.engine} used · {s.last.gpu_batches} CUDA batches</p>
+            {!!s.last.window_samples && <p>Window {s.last.window_samples} samples ? Host budget {s.last.host_budget_mib} MiB</p>}
+            {s.last.gpu_batches > 0 && <>
+              <p>CUDA {s.last.stages?.join(', ')} ? Peak batch {s.last.peak_batch} elements</p>
+              <p>Kernels {s.last.kernel_ms?.toFixed(2)} ms ? Transfers {s.last.transfer_ms?.toFixed(2)} ms ? {s.last.retries ?? 0} retries</p>
+            </>}
             <p>Peak pool {s.last.peak_pool_mib.toFixed(2)} MiB</p>
             {s.last.reason && <p>{s.last.reason}</p>}
           </div> : <p>No completed calculations in this process.</p>}

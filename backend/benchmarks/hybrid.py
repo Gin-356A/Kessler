@@ -62,6 +62,7 @@ def measure(mode, label, fn):
         peak_device_mib=max((d["used_vram_mib"] for _, d in samples if "used_vram_mib" in d), default=None),
         peak_gpu_pct=max((d["device_gpu"] for _, d in samples if "device_gpu" in d), default=None),
         process_high_water=_get_win_peak_memory_mb(), batches=job["gpu_batches"],
+        kernel_ms=round(job["kernel_ms"], 3), stages=job["stages"],
         pool_mib=round(job["peak_pool_mib"], 3), transfer_ms=round(job["transfer_ms"], 3))), flush=True)
     return result
 

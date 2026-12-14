@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from app import config
+from app.services import compute_engine
 from app.models.collision import ConjunctionEvent, ScreeningCompleteness, ScreeningSummary
 from app.models.maneuver import (
     ContinuousDomainStatus,
@@ -1908,6 +1909,7 @@ def to_full_simulation_result(
     )
 
 
+@compute_engine.coordinated("simulate_maneuver", ManeuverOverloadError)
 def simulate_impulsive_maneuver(
     context: ImmutableSimulationContext,
     delta_v_input: ManeuverDeltaVInput,

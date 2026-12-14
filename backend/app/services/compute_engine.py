@@ -1,4 +1,5 @@
 """Process-local resource admission and immutable per-calculation policy."""
+from contextlib import contextmanager
 import functools
 import inspect
 import math
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from app import config
 from app.services import compute_metrics as metrics
-from app.services.compute_cuda import accelerator, Interrupted, Unavailable
+from app.services.compute_cuda import accelerator, Interrupted, Unavailable, Reach
 
 LARGE_SCREEN = 1_000_000_000
 MODES = ("auto", "cpu", "gpu", "hybrid")
@@ -21,11 +22,87 @@ _preferences = Path(config.KESSLER_CACHE_DB_PATH).parent / "compute-mode.json"
 _gate = threading.Condition()
 _active = {}
 _local = threading.local()
-_last = None
+_last = _last_success = None
+_ai_active = False
+_probing = False
 _sequence = 0
 _waiting = 0
+_monitor_pending = 0
 _reserved = 0
 _profiles = OrderedDict()
+
+
+def screen_memory(objects, pairs, times, free, limit):
+    """MiB for resident buffers plus a CPU-replayable propagation window."""
+    large = pairs * (times - 1) > LARGE_SCREEN
+    headroom = config.COLLISION_RAM_HEADROOM_MB if large else 512
+    fixed = 12 + math.ceil((pairs * 48 + objects * 1024) / metrics.MIB)
+    if large:
+        fixed += math.ceil((config.COLLISION_MAX_CANDIDATE_INTERVALS * 160
+                            + config.COLLISION_MAX_STORED_EVENTS * 8192) / metrics.MIB)
+    step = objects * 256 + min(pairs, config.COLLISION_PAIR_BATCH_SIZE) * 96
+    minimum = min(limit, 8 + math.ceil((pairs * 8 + 2 * step) / metrics.MIB))
+    wanted = min(limit, 8 + math.ceil((pairs * 8 + times * step) / metrics.MIB))
+    if free is None:
+        if large:
+            raise ValueError("Available RAM unknown for large screening.")
+        return fixed, wanted
+    usable = free - headroom - fixed
+    if usable < minimum:
+        raise ValueError(f"Insufficient host RAM: {free} MiB free, need {headroom + fixed + minimum} MiB including reserve.")
+    return fixed, min(usable, wanted)
+
+
+@contextmanager
+def ollama_slot():
+    """Do not block the event loop while manual compute owns the device."""
+    global _ai_active
+    with _gate:
+        admitted = not (_ai_active or _probing or _waiting or _monitor_pending or _active or accelerator.lock.locked())
+        if admitted:
+            _ai_active = True
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            with _gate:
+                _ai_active = False
+                _gate.notify_all()
+
+
+@contextmanager
+def monitor_turn(stop):
+    """Let a scheduled scan follow active inference without taking a manual slot."""
+    global _monitor_pending
+    with _gate:
+        _monitor_pending += 1
+    try:
+        until = time.monotonic() + config.COLLISION_QUEUE_TIMEOUT_SECONDS
+        with _gate:
+            while _ai_active and not stop.is_set():
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    break
+                _gate.wait(min(.2, remaining))
+        yield
+    finally:
+        with _gate:
+            _monitor_pending -= 1
+            _gate.notify_all()
+
+
+def probe():
+    global _probing
+    with _gate:
+        if _ai_active or _probing or _active or _waiting:
+            raise Unavailable("Compute capacity busy")
+        _probing = True
+    try:
+        accelerator.execute()
+    finally:
+        with _gate:
+            _probing = False
+            _gate.notify_all()
 
 
 def record(job):
@@ -86,6 +163,12 @@ class Job:
     state: str = "running"
     duration_ms: float = 0
     gpu_batches: int = 0
+    kernel_ms: float = 0
+    peak_batch: int = 0
+    retries: int = 0
+    stages: tuple = ()
+    host_budget_mib: int = 0
+    window_samples: int = 0
     peak_pool_mib: float = 0
     transfer_ms: float = 0
     reused_states: int = 0
@@ -96,12 +179,13 @@ class Job:
     pairs: int = 0
 
     def __post_init__(self):
+        self.overload = RuntimeError
         self.deadline = float("inf")
         self.cancel = None
         self.disabled = False
         self.contended = self.qualified = False
         self.signature = None
-        if self.kind not in ("collision", "sentinel"):
+        if self.kind not in ("collision", "sentinel", "screen_finalist_secondary_conjunctions", "assess_maneuver_end_to_end"):
             self.reason = "CPU propagation and refinement"
         elif self.mode == "auto":
             self.reason = "No verified GPU benefit for this workload"
@@ -114,7 +198,12 @@ class Job:
         return self.interrupted()
 
     def mask(self, kind, a, b, first, second, threshold=0.):
-        count = len(a) if kind == "shell" else second.size
+        if isinstance(second, Reach):
+            count = len(a) * second.dt.size
+        elif kind == "chord":
+            count = len(a) * first.size
+        else:
+            count = len(a) if kind == "shell" else second.size
         self.elements += count
         if self.interrupted():
             raise Interrupted()
@@ -127,8 +216,16 @@ class Job:
                 self.reason = "Below hybrid transfer threshold"
             return None
         try:
+            if getattr(self, "heavy", False) and not getattr(self, "_checked_idle", False):
+                self._checked_idle = True
+                from app.services.ollama_runtime import reclaim
+                reclaim(512 + config.COMPUTE_GPU_MIB)
+                if self.interrupted():
+                    raise Interrupted()
             result = accelerator.execute(self, kind, a, b, first, second, threshold)
             self.engine = "cpu+cuda"
+            if kind not in self.stages:
+                self.stages += (kind,)
             self.reason = None
             return result
         except Unavailable as exc:
@@ -141,6 +238,10 @@ class Job:
             self.reason = "CUDA operation failed"
         if self.interrupted():
             raise Interrupted()
+        free = metrics.memory()[1]
+        floor = config.COLLISION_RAM_HEADROOM_MB if getattr(self, "heavy", False) else 512
+        if free is not None and free < floor:
+            raise self.overload("Not enough available RAM to safely replay CUDA work on CPU.")
         return None
 
 
@@ -160,11 +261,12 @@ def coordinated(kind, overload):
 
         @functools.wraps(func)
         def run(*args, **kwargs):
-            global _sequence, _last, _waiting, _reserved
+            global _sequence, _last, _last_success, _waiting, _reserved
             if current() is not None:
                 return func(*args, **kwargs)
             background = kwargs.pop("_sentinel", False)
             job = Job("sentinel" if background else kind, requested())
+            job.overload = overload
             job.cancel = kwargs.get("cancel_event")
             if kind == "collision":
                 reserve = int(config.COLLISION_MAX_TEMP_MEMORY_MB / config.COLLISION_MAX_CONCURRENT_SCREENINGS)
@@ -172,6 +274,8 @@ def coordinated(kind, overload):
                 reserve = int(config.MANEUVER_ENGINE_MEMORY_BUDGET_MB)
                 if kind in ("assess_maneuver_end_to_end", "screen_finalist_secondary_conjunctions"):
                     reserve += int(config.SECONDARY_MAX_MEMORY_MB)
+            if kind == "simulation":
+                reserve = 16 + math.ceil(config.SIMULATION_MAX_SAMPLES_PER_SCENARIO * 8192 / metrics.MIB)
             job.heavy = False
             if signature:
                 params = signature.bind(*args, **kwargs).arguments
@@ -183,22 +287,45 @@ def coordinated(kind, overload):
                     _waiting += 1
                 try:
                     until = time.monotonic() + config.COLLISION_QUEUE_TIMEOUT_SECONDS
-                    while (len(_active) >= config.COMPUTE_JOBS or (background and _waiting)
+                    while (_ai_active or _probing or len(_active) >= config.COMPUTE_JOBS or (background and _waiting)
                            or (job.heavy and _active) or any(j.heavy for j in _active.values())):
                         remaining = until - time.monotonic()
                         if background or remaining <= 0 or job.interrupted():
                             raise overload("Compute capacity busy. Retry later.")
                         _gate.wait(min(remaining, .2))
                     free = metrics.memory()[1]
-                    if free is not None and free < 512 + _reserved + reserve:
+                    available = None if free is None else free - _reserved
+                    init = (job.mode in ("gpu", "hybrid") and accelerator.info["cuda"] != "verified"
+                            and kind in ("collision", "screen_finalist_secondary_conjunctions",
+                                         "assess_maneuver_end_to_end"))
+                    if signature and "pairs" in params:
+                        def plan(room):
+                            return screen_memory(len(params["selected"]), len(params["pairs"]),
+                                                 intervals + 1, room, reserve)
+
+                        try:
+                            fixed, workspace = plan(available)
+                        except ValueError as exc:
+                            raise overload(str(exc)) from exc
+                        if init and available is not None:
+                            try:
+                                # Fit a smaller replayable tile alongside the CUDA context.
+                                fixed, workspace = plan(available - 384)
+                            except ValueError:
+                                job.disabled = True
+                                job.reason = "Insufficient host RAM for CUDA initialization"
+                        job.workspace_mib = workspace
+                        reserve = fixed + workspace
+                    if available is not None and available < 512 + reserve:
                         raise overload("Insufficient available host RAM for calculation.")
-                    if (kind == "collision" and job.mode in ("gpu", "hybrid")
-                            and accelerator.info["cuda"] != "verified"):
-                        if free is not None and free < 896 + _reserved + reserve:
+                    if init and not job.disabled:
+                        floor = config.COLLISION_RAM_HEADROOM_MB if job.heavy else 512
+                        if available is None or available < floor + 384 + reserve:
                             job.disabled = True
                             job.reason = "Insufficient host RAM for CUDA initialization"
                         else:
                             reserve += 384
+                    job.host_budget_mib = reserve
                     _sequence += 1
                     job.sequence = _sequence
                     _reserved += reserve
@@ -229,11 +356,14 @@ def coordinated(kind, overload):
                         result = summary, events, False
                     job.state = summary.completeness.value
                 else:
-                    status = getattr(result, "final_status", getattr(result, "status", ""))
-                    code = getattr(status, "value", status)
-                    if code == "failed":
+                    outcome = result[0] if kind == "simulate_maneuver" else result
+                    status = getattr(outcome, "final_status", getattr(outcome, "status",
+                                     getattr(outcome, "integration_status", "")))
+                    code = str(getattr(status, "value", status) or "")
+                    if code in ("failed", "reconstruction_unavailable"):
                         job.state = "failed"
-                    elif ("partial" in code or "incomplete" in code
+                    elif ((kind == "simulate_maneuver" and code != "completed")
+                          or "partial" in code or "incomplete" in code
                           or getattr(result, "completeness", "complete") != "complete"
                           or getattr(result, "optimization_status", "") == "partial_search"):
                         job.state = "partial"
@@ -256,6 +386,8 @@ def coordinated(kind, overload):
                     _reserved -= reserve
                     if _last is None or _last.sequence < job.sequence:
                         _last = job
+                    if job.state == "complete" and (_last_success is None or _last_success.sequence < job.sequence):
+                        _last_success = job
                     _gate.notify_all()
                     record(job)
                 if kind == "collision" and result is not None:
@@ -270,10 +402,14 @@ def status():
     with _gate:
         active = [asdict(job) for job in _active.values()]
         last = asdict(_last) if _last else None
+        success = _last_success.duration_ms if _last_success else None
+        queued, ai, reserved = _waiting, _ai_active, _reserved
     effective = "cpu"
     if device["cuda"] == "verified" and device.get("free_vram_mib", 768) >= 768 and device.get("temperature_c", 0) < 85:
         effective = mode
-    return dict(mode=mode, effective=effective,
+    from app.services.ollama_runtime import diagnostics
+    return dict(ollama=diagnostics(), mode=mode, effective=effective, queued=queued, ollama_active=ai,
+                last_success_ms=success, reserved_mib=reserved,
                 locked=config.COMPUTE_MODE != "auto", invalid=config.COMPUTE_INVALID,
                 cores=config.COMPUTE_CORES, threads=config.COMPUTE_THREADS, jobs=config.COMPUTE_JOBS,
                 workers=config.COLLISION_MAX_CONCURRENT_SCREENINGS, budget_mib=config.COMPUTE_GPU_MIB,

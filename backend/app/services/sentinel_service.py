@@ -520,7 +520,10 @@ def _worker_loop() -> None:
                         _measured_interval_seconds = started - previous_start
                     previous_start = started
             if not busy:
-                _run_scan_cycle()
+                from app.services.compute_engine import monitor_turn
+                with monitor_turn(_stop_event):
+                    if not _stop_event.is_set():
+                        _run_scan_cycle()
             if _stop_event.is_set():
                 break
             _, _, interval_s, _ = _load_persisted_config()

@@ -190,7 +190,7 @@ async def _read_bounded_json(
                         retryable=False,
                         status_code=status,
                     )
-                if any(k in low for k in ("context length", "maximum context", "too many tokens")):
+                if any(k in low for k in ("context length", "maximum context", "too many tokens", "input length exceeds", "context window")):
                     raise LLMProviderError(
                         AIErrorCode.CONTEXT_OVERFLOW,
                         f"Provider reported context overflow (HTTP {status}): {err_msg}",
@@ -374,15 +374,20 @@ class OllamaProviderAdapter(BaseLLMProviderAdapter):
         elif structured_mode == StructuredMode.COMPATIBILITY_JSON:
             payload["format"] = "json"
 
-        status, body = await _read_bounded_json(
-            client,
-            "POST",
-            f"{settings.base_url}/api/chat",
-            settings,
-            remaining_s,
-            json_body=payload,
-            allow_retry_on_dispatch=True,
-        )
+        from urllib.parse import urlparse
+        from app.services.compute_engine import ollama_slot
+        from app.services import ollama_runtime
+        if llm_config_service._is_loopback(urlparse(settings.base_url).hostname or ""):
+            with ollama_slot() as admitted:
+                if not admitted:
+                    ollama_runtime.defer("Local compute capacity busy. Retry shortly.")
+                status, body = await ollama_runtime.chat(client, settings, payload, remaining_s)
+        else:
+            if settings.ollama_num_gpu is not None:
+                payload["options"]["num_gpu"] = settings.ollama_num_gpu
+            status, body = await _read_bounded_json(
+                client, "POST", f"{settings.base_url}/api/chat", settings,
+                remaining_s, json_body=payload, allow_retry_on_dispatch=True)
         msg = body.get("message")
         if not isinstance(msg, dict):
             raise LLMProviderError(

@@ -179,6 +179,20 @@ def build_and_validate_ai_settings(overrides: Optional[Dict[str, Any]] = None) -
     max_resp_bytes = _to_int(_get("AI_MAX_RESPONSE_BYTES", config.AI_MAX_RESPONSE_BYTES), "AI_MAX_RESPONSE_BYTES", 1024, 4194304)
     ctx_budget = _to_int(_get("AI_CONTEXT_BUDGET_TOKENS", config.AI_CONTEXT_BUDGET_TOKENS), "AI_CONTEXT_BUDGET_TOKENS", 256, 262144)
     max_out = _to_int(_get("AI_MAX_OUTPUT_TOKENS", config.AI_MAX_OUTPUT_TOKENS), "AI_MAX_OUTPUT_TOKENS", 64, 32768)
+    cold_read = read_t
+    gpu = ctx = None
+    manage_idle = False
+    if provider == LLMProviderKind.OLLAMA:
+        cold_read = _to_float(_get("AI_OLLAMA_COLD_READ_SECONDS", config.AI_OLLAMA_COLD_READ_SECONDS),
+                              "AI_OLLAMA_COLD_READ_SECONDS", 0, 600, exclusive_min=True)
+        preference = str(_get("AI_OLLAMA_NUM_GPU", config.AI_OLLAMA_NUM_GPU)).strip().lower()
+        if preference != "auto":
+            gpu = _to_int({"cpu": 0, "full": 99}.get(preference, preference), "AI_OLLAMA_NUM_GPU", 0, 999)
+        length = str(_get("AI_OLLAMA_NUM_CTX", config.AI_OLLAMA_NUM_CTX)).strip().lower()
+        if length != "auto":
+            ctx = _to_int(length, "AI_OLLAMA_NUM_CTX", 256, 262144)
+            ctx_budget = min(ctx_budget, ctx)
+        manage_idle = _to_bool(_get("AI_OLLAMA_MANAGE_IDLE", config.AI_OLLAMA_MANAGE_IDLE), "AI_OLLAMA_MANAGE_IDLE")
     if max_out >= ctx_budget:
         raise AIConfigurationError("AI_MAX_OUTPUT_TOKENS must be strictly less than AI_CONTEXT_BUDGET_TOKENS.")
 
@@ -218,13 +232,17 @@ def build_and_validate_ai_settings(overrides: Optional[Dict[str, Any]] = None) -
         context_budget_tokens=ctx_budget,
         max_output_tokens=max_out,
         temperature=temp,
-        max_concurrent_requests=max_conc,
+        max_concurrent_requests=1 if provider == LLMProviderKind.OLLAMA and _is_loopback(parsed_host) else max_conc,
         max_queued_requests=max_q,
         queue_timeout_seconds=queue_t,
         max_retries=max_retries,
         retry_backoff_seconds=backoff,
         max_repair_attempts=max_repair,
         thinking_mode=thinking_mode,
+        ollama_cold_read_seconds=cold_read,
+        ollama_num_gpu=gpu,
+        ollama_num_ctx=ctx,
+        ollama_manage_idle=manage_idle,
         ollama_keep_alive=keep_alive,
         tokenizer_dir=tok_dir,
     )

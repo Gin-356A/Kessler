@@ -107,6 +107,10 @@ class AISettings(BaseModel):
     retry_backoff_seconds: float = Field(0.5, ge=0.0, le=10.0)
     max_repair_attempts: int = Field(1, ge=0, le=1)
     thinking_mode: ThinkingMode = ThinkingMode.OFF
+    ollama_cold_read_seconds: float = Field(60, gt=0, le=600)
+    ollama_num_gpu: int | None = None
+    ollama_num_ctx: int | None = None
+    ollama_manage_idle: bool = True
     ollama_keep_alive: str = "5m"
     tokenizer_dir: str = ""
 

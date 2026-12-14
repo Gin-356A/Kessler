@@ -59,7 +59,8 @@ def probe():
     if engine.requested() == "cpu":
         raise HTTPException(409, "CPU mode disables CUDA initialization.")
     try:
-        engine.accelerator.execute()
-    except engine.Unavailable:
-        pass
+        engine.probe()
+    except engine.Unavailable as exc:
+        if str(exc) == "Compute capacity busy":
+            raise HTTPException(429, str(exc)) from exc
     return engine.status()

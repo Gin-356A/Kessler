@@ -199,6 +199,11 @@ def test_real_cuda_boundary_and_candidate_parity(monkeypatch):
     p[1:, :, 0] = np.array([5., np.nextafter(5., 0.), np.nextafter(5., 6.), np.inf, np.nan])[:, None]
     out = gpu.execute(engine.Job("collision", "gpu"), "distance", a, b, p, np.full((5,1), 25.))
     assert out.ravel().tolist() == [True, True, False, False, False]
+    bounds = engine.Reach(np.zeros((6, 2)), np.full((6, 1), 7000.), np.array([60.]),
+                          6371., 0., 0.)
+    fused = gpu.execute(engine.Job("collision", "gpu"), "distance", a, b, p, bounds, 5.)
+    np.testing.assert_array_equal(fused, out)
+    assert not gpu._resident and gpu.pool.used_bytes() == 0
     for algo in ("reference", "ckdtree"):
         cpu, _ = broad("cpu", algo)
         actual, info = broad("gpu", algo)

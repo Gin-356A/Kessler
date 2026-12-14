@@ -776,16 +776,12 @@ def _compute_window_and_memory_budget(
         if pair_intervals > 4_500_000_000 and not use_ckdtree:
             raise InvalidParametersError("Extended screening requires spatial pruning. Shorten the horizon.")
         free = compute.metrics.memory()[1]
-        # Leave room for masks, catalog, candidate records and retained evidence
-        # outside the temporary propagation budget. No credit for CUDA.
-        extra = (num_pairs * 32 + COLLISION_MAX_CANDIDATE_INTERVALS * 160
-                 + COLLISION_MAX_STORED_EVENTS * 8192)
-        needed = config.COLLISION_RAM_HEADROOM_MB + math.ceil((per_screening_budget_bytes + extra) / 1048576)
-        if free is None or free < needed:
-            raise ScreeningOverloadError(
-                f"Large screening needs {needed} MiB available RAM including headroom "
-                f"(available: {free if free is not None else 'unknown'}). Free memory or narrow the catalog."
-            )
+        try:
+            _, workspace = compute.screen_memory(num_objects, num_pairs, num_times, free,
+                                                 per_screening_budget_bytes // 1048576)
+        except ValueError as exc:
+            raise ScreeningOverloadError(str(exc)) from exc
+        per_screening_budget_bytes = min(per_screening_budget_bytes, workspace * 1048576)
         if timeout_seconds is not None and pair_intervals > 4_500_000_000:
             # Phase 2 measured 5.6 s per 2.88M propagated states and 1.44B
             # theoretical intervals combined. Allow extra refinement at wider radii.
@@ -802,9 +798,15 @@ def _compute_window_and_memory_budget(
         spatial_overhead_bytes = num_pairs * 8 + num_objects * 64
     else:
         spatial_overhead_bytes = (num_objects * num_objects * 6) if (num_pairs > 25000 and num_objects <= 1500) else 0
+    job = compute.current()
+    if job and hasattr(job, "workspace_mib"):
+        per_screening_budget_bytes = min(per_screening_budget_bytes, job.workspace_mib * 1048576)
     usable_budget_bytes = max(1, per_screening_budget_bytes - spatial_overhead_bytes)
     pair_batch = min(max(1, num_pairs), COLLISION_PAIR_BATCH_SIZE)
     bytes_per_timestep = max(1, num_objects * 96 + pair_batch * 48)
+    if job and hasattr(job, "workspace_mib"):
+        pair_batch = min(pair_batch, max(1, (usable_budget_bytes // 2 - num_objects * 256) // 96))
+        bytes_per_timestep = max(1, num_objects * 256 + pair_batch * 96)
     max_t_mem = usable_budget_bytes // bytes_per_timestep
     max_t_samples = ORBIT_BATCH_MAX_OBJECT_TIME_SAMPLES // max(1, num_objects)
 
@@ -852,6 +854,20 @@ def _propagate_window(
         if msg not in warnings and len(warnings) < 25:
             warnings.append(msg)
     return batch.positions_km, batch.velocities_km_s, batch.validity_mask, warnings
+
+
+def _reach_tile(pos, bounds, a, b, threshold):
+    """Reference FP64 reach test with bounded pair-by-time scratch space."""
+    delta = pos[b] - pos[a]
+    np.square(delta, out=delta)
+    d2 = np.sum(delta, axis=2)
+    closest = np.minimum(d2[:, :-1], d2[:, 1:])
+    speed = bounds.speed[a] + bounds.speed[b]
+    vmax = np.maximum(speed[:, :-1], speed[:, 1:])
+    r = np.minimum(bounds.radius[a], bounds.radius[b])
+    accel = 1.25 * (2.0 * bounds.mu / np.maximum(r, bounds.earth)**2) + bounds.perturb
+    reach = threshold + 0.5 * vmax * bounds.dt + 0.125 * accel * (bounds.dt**2)
+    return ~(r >= bounds.earth) | (closest <= reach * reach)
 
 
 def _broad_phase_screen_window(
@@ -945,29 +961,36 @@ def _broad_phase_screen_window(
     eff_mode = broadphase_mode if broadphase_mode in {"reference", "ckdtree", "auto"} else _get_broadphase_mode()
     use_ckdtree = (eff_mode == "ckdtree") or (eff_mode == "auto" and num_pairs > 25000)
 
+    def shell_mask(a, b):
+        # Indexing the entire pair vector creates several full-size FP64 copies.
+        # Keep only the output flags resident, including during CPU replay.
+        rejected = compute.mask("shell", a, b, r_env_min_obj, r_env_max_obj, threshold_km)
+        cpu = rejected is None
+        if cpu:
+            rejected = np.empty(len(a), dtype=bool)
+        eligible = in_orbital_obj & (r_env_min_obj >= R_EARTH_MIN_KM)
+        for start in range(0, len(a), 65536):
+            if cancel_event is not None and cancel_event.is_set():
+                raise compute.Interrupted()
+            sl = slice(start, start + 65536)
+            x, y = a[sl], b[sl]
+            pairs_ever_valid[sl] |= all_valid_obj[x] & all_valid_obj[y]
+            if cpu:
+                rejected[sl] = ((r_env_min_obj[y] > r_env_max_obj[x] + threshold_km)
+                                | (r_env_min_obj[x] > r_env_max_obj[y] + threshold_km))
+            rejected[sl] &= eligible[x] & eligible[y]
+        return rejected
+
     if use_ckdtree:
         if diag_acc is not None:
             diag_acc["actual_algorithm"] = "ckdtree"
         t_rs0 = time.perf_counter()
         all_a = pair_arr[:, 0]
         all_b = pair_arr[:, 1]
-        both_valid_win = all_valid_obj[all_a] & all_valid_obj[all_b]
-        pairs_ever_valid |= both_valid_win
-        both_orbital_win = (
-            in_orbital_obj[all_a]
-            & in_orbital_obj[all_b]
-            & (r_env_min_obj[all_a] >= R_EARTH_MIN_KM)
-            & (r_env_min_obj[all_b] >= R_EARTH_MIN_KM)
-        )
         try:
-            outside = compute.mask("shell", all_a, all_b, r_env_min_obj, r_env_max_obj, threshold_km)
+            skipped_mask = shell_mask(all_a, all_b)
         except compute.Interrupted:
             return True
-        if outside is None:
-            outside = ((r_env_min_obj[all_b] > r_env_max_obj[all_a] + threshold_km)
-                       | (r_env_min_obj[all_a] > r_env_max_obj[all_b] + threshold_km))
-        shell_disjoint = both_orbital_win & outside
-        skipped_mask = shell_disjoint
         skipped_count = int(np.sum(skipped_mask))
         evaluated_intervals_ref[0] += skipped_count * num_intervals
         fully_evaluated_pairs_in_window |= skipped_mask
@@ -1271,23 +1294,10 @@ def _broad_phase_screen_window(
             diag_acc["actual_algorithm"] = "reference_aabb"
         all_a = pair_arr[:, 0]
         all_b = pair_arr[:, 1]
-        both_valid_win = all_valid_obj[all_a] & all_valid_obj[all_b]
-        pairs_ever_valid |= both_valid_win
-        both_orbital_win = (
-            in_orbital_obj[all_a]
-            & in_orbital_obj[all_b]
-            & (r_env_min_obj[all_a] >= R_EARTH_MIN_KM)
-            & (r_env_min_obj[all_b] >= R_EARTH_MIN_KM)
-        )
         try:
-            outside = compute.mask("shell", all_a, all_b, r_env_min_obj, r_env_max_obj, threshold_km)
+            skipped_mask = shell_mask(all_a, all_b)
         except compute.Interrupted:
             return True
-        if outside is None:
-            outside = ((r_env_min_obj[all_b] > r_env_max_obj[all_a] + threshold_km)
-                       | (r_env_min_obj[all_a] > r_env_max_obj[all_b] + threshold_km))
-        shell_disjoint = both_orbital_win & outside
-        skipped_mask = shell_disjoint
         skipped_count = int(np.sum(skipped_mask))
         evaluated_intervals_ref[0] += skipped_count * num_intervals
         fully_evaluated_pairs_in_window |= skipped_mask
@@ -1543,31 +1553,25 @@ def _broad_phase_screen_window(
                     evaluated_intervals_ref[0] += int(np.sum(pair_completed_all_chunks)) * chunk_len
                     break
 
-            sp_sum = speed_all[act_a, t_start:t_slice_end] + speed_all[act_b, t_start:t_slice_end]
-            max_v_ub = np.maximum(sp_sum[:, :-1], sp_sum[:, 1:])
-
-            r_min_int_safe = np.minimum(r_min_obj_safe[act_a, t_start:t_end], r_min_obj_safe[act_b, t_start:t_end])
-            in_orbital_domain = orb_obj_int[act_a, t_start:t_end] & orb_obj_int[act_b, t_start:t_end]
-
-            a_orb_pre = np.where(
-                in_orbital_domain,
-                1.25 * (2.0 * MU_EARTH_KM3_S2 / np.maximum(r_min_int_safe, R_EARTH_MIN_KM) ** 2)
-                + ORBITAL_PERTURBATION_ALLOWANCE_KM_S2,
-                0.05,
-            )
-            safe_reach = threshold_km + 0.5 * max_v_ub * dt_chunk + 0.125 * a_orb_pre * (dt_chunk ** 2)
-            reach_sq = safe_reach * safe_reach
+            bounds = compute.Reach(speed_all[:, t_start:t_slice_end], r_min_obj_safe[:, t_start:t_end],
+                                   dt_chunk[0], R_EARTH_MIN_KM, MU_EARTH_KM3_S2,
+                                   ORBITAL_PERTURBATION_ALLOWANCE_KM_S2)
             try:
-                near = compute.mask("distance", act_a, act_b, pos_km[:, t_start:t_slice_end], reach_sq)
+                near = compute.mask("distance", act_a, act_b, pos_km[:, t_start:t_slice_end], bounds, threshold_km)
             except compute.Interrupted:
                 return True
-            on_cpu = near is None
-            if on_cpu:
-                r_chunk = pos_km[act_b, t_start:t_slice_end, :] - pos_km[act_a, t_start:t_slice_end, :]
-                d_sq_pts = np.sum(r_chunk * r_chunk, axis=2)
-                min_d_sq = np.minimum(d_sq_pts[:, :-1], d_sq_pts[:, 1:])
-                near = min_d_sq <= reach_sq
-            pre_mask = ep_valid & (near | (~in_orbital_domain))
+            if near is None:
+                # Preserve pair-major candidate order, including the budget cutoff.
+                # Only the Boolean mask survives each CPU replay tile.
+                near = np.empty_like(ep_valid)
+                rows = max(1, 65536 // chunk_len)
+                for start in range(0, len(act_a), rows):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return True
+                    tile = slice(start, start + rows)
+                    near[tile] = _reach_tile(pos_km[:, t_start:t_slice_end], bounds,
+                                             act_a[tile], act_b[tile], threshold_km)
+            pre_mask = ep_valid & near
 
             cand_p, cand_t = np.where(pre_mask)
             if cand_p.size > 0:
@@ -1577,21 +1581,18 @@ def _broad_phase_screen_window(
                 t1_c = t0_c + 1
                 dt_c = dt_seconds[t0_c]
 
-                if on_cpu:
-                    r0_c = r_chunk[cand_p, cand_t, :]
-                    r1_c = r_chunk[cand_p, cand_t + 1, :]
-                    d_approx = np.sqrt(min_d_sq[cand_p, cand_t])
-                else:
-                    r0_c = pos_km[ib_c, t0_c] - pos_km[ia_c, t0_c]
-                    r1_c = pos_km[ib_c, t1_c] - pos_km[ia_c, t1_c]
-                    d_approx = np.sqrt(np.minimum(np.sum(r0_c * r0_c, axis=1), np.sum(r1_c * r1_c, axis=1)))
+                r0_c = pos_km[ib_c, t0_c] - pos_km[ia_c, t0_c]
+                r1_c = pos_km[ib_c, t1_c] - pos_km[ia_c, t1_c]
+                d_approx = np.sqrt(np.minimum(np.sum(r0_c * r0_c, axis=1), np.sum(r1_c * r1_c, axis=1)))
                 v0_c = vel_km_s[ib_c, t0_c, :] - vel_km_s[ia_c, t0_c, :]
                 v1_c = vel_km_s[ib_c, t1_c, :] - vel_km_s[ia_c, t1_c, :]
 
                 dv_c = np.sqrt(np.sum((v1_c - v0_c) ** 2, axis=1))
-                r_min_c = r_min_int_safe[cand_p, cand_t]
-                orb_c = in_orbital_domain[cand_p, cand_t]
-                d_max_est = d_approx + 0.5 * max_v_ub[cand_p, cand_t] * dt_c
+                r_min_c = np.minimum(r_min_obj_safe[ia_c, t0_c], r_min_obj_safe[ib_c, t0_c])
+                orb_c = r_min_c >= R_EARTH_MIN_KM
+                v_bound = np.maximum(speed_all[ia_c, t0_c] + speed_all[ib_c, t0_c],
+                                     speed_all[ia_c, t1_c] + speed_all[ib_c, t1_c])
+                d_max_est = d_approx + 0.5 * v_bound * dt_c
                 tidal_applicable = orb_c & (d_max_est <= 2000.0) & (
                     r_min_c * r_min_c - 0.25 * d_max_est * d_max_est >= R_EARTH_MIN_KM * R_EARTH_MIN_KM
                 )
@@ -3158,6 +3159,8 @@ def _run_screening_core(
                 window_t = min(window_t, max(2, int((free - config.COLLISION_RAM_HEADROOM_MB) * 1048576
                                                     / (num_objects * 256 + pair_batch * 48))))
                 pair_batch = min(pair_batch, 1024)
+        if job:
+            job.window_samples = window_t
         w_end = min(w_start + window_t, num_times)
         _emit_prog("propagating", w_start, total_intervals_est)
         window_times = coarse_times[w_start:w_end]

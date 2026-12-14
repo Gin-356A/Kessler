@@ -4,6 +4,10 @@ The Kessler backend is a standalone FastAPI + Skyfield + SciPy + RAG + AI Flight
 
 ---
 
+For optional CUDA setup and memory planning see [Adaptive Compute Engine](COMPUTE.md).
+Keep a single backend worker per GPU. Set `KESSLER_COMPUTE_MODE=cpu` and
+restart to roll back to CPU. The normal CPU installation requires no CuPy.
+
 ## 1. Recommended Cloud Architecture (Vercel + AWS EC2)
 
 - **Frontend (Vercel):** Deploy `frontend/` using [vercel.json](../frontend/vercel.json) (`npm run build`, `dist/` output, SPA rewrites excluding `/cesium/*`, `/assets/*`, `/models/*`, immutable cache headers for Cesium static assets).

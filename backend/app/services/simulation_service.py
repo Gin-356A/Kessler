@@ -26,6 +26,7 @@ import numpy as np
 from skyfield.framelib import itrs
 
 from app import config
+from app.services import compute_engine
 from app.models.collision import ConjunctionEvent, ScreeningCompleteness
 from app.models.maneuver import DynamicsModelType, ManeuverDeltaVInput
 from app.models.satellite import DataFreshness, SatelliteCategory, SatelliteRecord
@@ -368,6 +369,7 @@ def _tuple3(vec: np.ndarray) -> Tuple[float, float, float]:
     return (float(vec[0]), float(vec[1]), float(vec[2]))
 
 
+@compute_engine.coordinated("simulation", SimulationOverloadError)
 def _construct_scenario_sync(
     *,
     session_id: Optional[str],
@@ -893,6 +895,7 @@ def get_capabilities() -> SimulationCapabilitiesResponse:
     )
 
 
+@compute_engine.coordinated("simulation", SimulationOverloadError)
 def compute_avoidance_for_scenario(
     scenario_id: str,
     req: SimulationAvoidanceRequest,

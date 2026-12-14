@@ -1066,6 +1066,10 @@ def screen_finalist_secondary_conjunctions(
             total_invalid_ints += int(np.sum(~ep_valid))
 
             def _chunk_keep(p_prim: np.ndarray) -> Tuple[np.ndarray, int]:
+                accelerated = compute_engine.mask("chord", c_pos, p_prim, thresh_pad.ravel(), None)
+                if accelerated is not None:
+                    keep = (~ep_valid) | accelerated
+                    return keep, int(np.sum(ep_valid & (~keep)))
                 dr = c_pos - p_prim[None, :, :]
                 dr0 = dr[:, :-1, :]
                 dr1 = dr[:, 1:, :]
