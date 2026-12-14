@@ -828,3 +828,18 @@ def test_unified_phase6_verify_cli_and_missing_fixture_handling(tmp_path):
         assert any(r["execution_status"] == "fixture_unavailable" for r in rep_miss["phase_6b_results"])
         assert any(r["actual_outcome"] == "fixture_unavailable" for r in rep_miss["phase_6c_results"])
         assert session_context_service.get_session_stats()["initialized"] == 0
+
+
+def test_optimization_envelope_routes_without_final_assessment(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import intent_routing_service
+    session_context_service.initialize_session_store()
+    state, _ = session_context_service.create_or_load_session()
+    evidence = SimpleNamespace(requested=SimpleNamespace(conjunction_event_id="event"))
+    env = SimpleNamespace(final_assessment_result=None,
+                          optimization_result=SimpleNamespace(search_evidence=evidence))
+    monkeypatch.setattr(secondary_screening_service, "get_public_result", lambda mid: env)
+    request = DecisionSupportRequest(user_query="Interpret this maneuver result",
+                                     explicit_maneuver_result_ids=("test-result",))
+    result = intent_routing_service.resolve_intent_and_entities(request, state)
+    assert result.maneuver_result_ids == ("test-result",)

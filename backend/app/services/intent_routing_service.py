@@ -395,8 +395,10 @@ def resolve_intent_and_entities(
                 res_conj_id = None
                 if env.final_assessment_result is not None:
                     res_conj_id = env.final_assessment_result.conjunction_event_id
-                elif env.optimize_result is not None:
-                    res_conj_id = env.optimize_result.conjunction_event_id
+                elif env.optimization_result is not None:
+                    evidence = env.optimization_result.search_evidence
+                    if evidence is not None:
+                        res_conj_id = evidence.requested.conjunction_event_id
                 if request.explicit_conjunction_event_id and res_conj_id and res_conj_id != request.explicit_conjunction_event_id:
                     return RoutingResolution(
                         intent=DecisionIntent.CLARIFICATION_NEEDED,

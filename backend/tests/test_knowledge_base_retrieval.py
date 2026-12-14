@@ -167,6 +167,17 @@ class TestPhase5DRetrievalAndEvaluation:
             rerank_override=fake_rr,
         )
         assert res1.actual_retrieval_mode == RetrievalMode.HYBRID_RERANKED
+        with patch.dict(os.environ, {"KESSLER_LOW_MEMORY_RAG": "1"}), patch(
+            "app.services.compute_metrics.memory", return_value=(8192, 1000)
+        ):
+            fallback = kb_retrieval_service.retrieve_evidence(
+                req, sources_path=sources_path, kb_base_dir=kb_dir, manifest_path=manifest_path,
+                processed_dir=proc_dir, tokenizer_dir=tok_dir, model_base_dir=model_dir,
+                chroma_dir=chroma_dir,
+            )
+            assert fallback.actual_retrieval_mode == RetrievalMode.LEXICAL_ONLY
+            assert fallback.degraded and "LOW_MEMORY_LEXICAL_FALLBACK" in fallback.warnings
+            assert fallback.evidence_items
         assert len(res1.evidence_items) >= 1
         assert res1.served_from_cache is False
         for it in res1.evidence_items:

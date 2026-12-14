@@ -59,6 +59,8 @@ def test_api_authorization_persistence_and_rollback(monkeypatch):
 
 
 def test_circuit_breaker_and_missing_cupy(monkeypatch):
+    # Isolate driver failure handling from the host's live memory guard.
+    monkeypatch.setattr(cuda.metrics, "memory", lambda: (8192, 4096))
     gpu = Accelerator()
     gpu.info["cupy"] = False
     with pytest.raises(Unavailable, match="CuPy unavailable"):

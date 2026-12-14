@@ -313,3 +313,13 @@ def test_actual_uvicorn_no_proxy_headers_trusted_proxy_boundary(monkeypatch):
     finally:
         server.should_exit = True
         thread.join(timeout=5.0)
+
+
+def test_invalid_codes_use_rate_budget(monkeypatch):
+    app_main._reset_rate_limiter_for_testing()
+    monkeypatch.setattr(app_config, "KESSLER_DEMO_ACCESS_CODE", "test-only")
+    monkeypatch.setattr(app_config, "KESSLER_PUBLIC_RATE_LIMIT_PER_MINUTE", 1)
+    client = TestClient(app_main.app)
+    path = "/api/collisions/capabilities"
+    assert client.get(path, headers={"X-Kessler-Demo-Code": b"\xff"}).status_code == 401
+    assert client.get(path).status_code == 429

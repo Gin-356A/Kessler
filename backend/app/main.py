@@ -186,19 +186,7 @@ class PublicTunnelSecurityMiddleware:
                     await resp(scope, receive, send)
                     return
 
-        # 2. Optional shared demo access code for public API routes
-        demo_code = app_config.KESSLER_DEMO_ACCESS_CODE
-        if demo_code and method != "OPTIONS" and path.startswith("/api/"):
-            supplied = (raw_headers.get("x-kessler-demo-code") or "").strip()
-            if not supplied or not hmac.compare_digest(supplied, demo_code):
-                resp = JSONResponse(
-                    status_code=401,
-                    content={"detail": "Valid X-Kessler-Demo-Code header is required."},
-                )
-                await resp(scope, receive, send)
-                return
-
-        # 3. Trusted-proxy-aware per-IP sliding-window rate limit
+        # 2. Trusted-proxy-aware per-IP sliding-window rate limit
         rpm = app_config.KESSLER_PUBLIC_RATE_LIMIT_PER_MINUTE
         if rpm > 0 and method != "OPTIONS" and path not in {"/", "/health", "/ready"}:
             client_ip = _extract_client_ip(scope, raw_headers)
@@ -224,6 +212,18 @@ class PublicTunnelSecurityMiddleware:
                     await resp(scope, receive, send)
                     return
                 bucket.append(now)
+
+        # 3. Optional shared demo access code for public API routes
+        demo_code = app_config.KESSLER_DEMO_ACCESS_CODE
+        if demo_code and method != "OPTIONS" and path.startswith("/api/"):
+            supplied = (raw_headers.get("x-kessler-demo-code") or "").strip()
+            if not supplied or not supplied.isascii() or not hmac.compare_digest(supplied, demo_code):
+                resp = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Valid X-Kessler-Demo-Code header is required."},
+                )
+                await resp(scope, receive, send)
+                return
 
         # 4. Incremental streaming body size guard (no unbounded request.body() buffering)
         if method not in {"POST", "PUT", "PATCH"}:

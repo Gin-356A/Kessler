@@ -75,10 +75,16 @@ function DashboardShell() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [demoAuthRequired, setDemoAuthRequired] = useState(false);
   const [demoCodeInput, setDemoCodeInput] = useState('');
+  const [demoAuthError, setDemoAuthError] = useState<string | null>(null);
+  const demoAuthSubmittedRef = useRef(false);
 
   useEffect(() => {
     return subscribeDemoAuthRequired(() => {
       setDemoAuthRequired(true);
+      if (demoAuthSubmittedRef.current) {
+        demoAuthSubmittedRef.current = false;
+        setDemoAuthError('Invalid demo access code. Please check the code and try again.');
+      }
     });
   }, []);
 
@@ -410,6 +416,8 @@ function DashboardShell() {
             onSubmit={(e) => {
               e.preventDefault();
               if (!demoCodeInput.trim()) return;
+              demoAuthSubmittedRef.current = true;
+              setDemoAuthError(null);
               setDemoAccessCode(demoCodeInput);
               setDemoAuthRequired(false);
               setDemoCodeInput('');
@@ -417,19 +425,30 @@ function DashboardShell() {
             }}
             className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-slate-900 p-6 text-slate-100 shadow-2xl"
           >
-            <h2 id="demo-auth-title" className="text-lg font-semibold tracking-tight">
+            <h2 id="demo-auth-title" className="text-lg font-semibold tracking-tight text-white">
               Demo Access Code Required
             </h2>
             <p className="mt-1.5 text-sm text-slate-300">
               This public Kessler deployment requires a shared demo access code. The code is kept only in this browser tab&apos;s sessionStorage.
             </p>
+            {demoAuthError ? (
+              <p
+                role="alert"
+                className="mt-3 rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs text-rose-200"
+              >
+                {demoAuthError}
+              </p>
+            ) : null}
             <label className="mt-4 block text-xs font-medium uppercase tracking-wider text-slate-400">
               Access Code
               <input
                 type="password"
                 autoFocus
                 value={demoCodeInput}
-                onChange={(e) => setDemoCodeInput(e.target.value)}
+                onChange={(e) => {
+                  setDemoCodeInput(e.target.value);
+                  if (demoAuthError) setDemoAuthError(null);
+                }}
                 placeholder="Enter demo access code"
                 className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-cyan-400"
               />
@@ -437,7 +456,11 @@ function DashboardShell() {
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setDemoAuthRequired(false)}
+                onClick={() => {
+                  demoAuthSubmittedRef.current = false;
+                  setDemoAuthError(null);
+                  setDemoAuthRequired(false);
+                }}
                 className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
               >
                 Dismiss

@@ -544,6 +544,14 @@ def retrieve_evidence(
 ) -> KnowledgeRetrievalResponse:
     t_total0 = time.perf_counter()
     timings: Dict[str, float] = {}
+    low_memory = False
+    if (os.getenv("KESSLER_LOW_MEMORY_RAG") == "1"
+            and request.mode in (RetrievalMode.HYBRID_RERANKED, RetrievalMode.HYBRID_RRF)):
+        from app.services.compute_metrics import memory
+        # Leave room for cold model loading and the physics worker.
+        if (memory()[1] or 0) < 3072:
+            low_memory = True
+            request = request.model_copy(update={"mode": RetrievalMode.LEXICAL_ONLY})
 
     _acquire_retrieval_permit()
     snap: Optional[_RetrievalSnapshot] = None
@@ -613,6 +621,7 @@ def retrieve_evidence(
         ).hexdigest()[:16]
 
         cache_key = (
+            low_memory,
             p_query.original_query,
             p_query.normalized_query,
             tuple(sorted(doc_filter)) if doc_filter else None,
@@ -639,8 +648,8 @@ def retrieve_evidence(
                         return cached.model_copy(update={"served_from_cache": True})
                     _result_cache.pop(cache_key, None)
 
-        warnings: List[str] = []
-        degraded = False
+        warnings: List[str] = ["LOW_MEMORY_LEXICAL_FALLBACK"] if low_memory else []
+        degraded = low_memory
         actual_mode = request.mode
 
         lex_ranked: List[Tuple[ProcessedChunkRecord, float]] = []
