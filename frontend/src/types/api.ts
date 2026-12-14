@@ -178,6 +178,7 @@ export interface OrbitPredictionResponse {
 }
 
 export interface ReadinessResponse {
+  archive_reference_utc?: string | null;
   status: string;
   version: string;
   total_tracked: number;

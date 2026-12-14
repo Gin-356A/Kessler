@@ -222,6 +222,13 @@ class PublicTunnelSecurityMiddleware:
             public_mode = bool(app_config.KESSLER_PUBLIC_ACCESS_MODE and not app_config.KESSLER_REQUIRE_AUTH)
             require_code = True
             if public_mode:
+                if (path.startswith("/api/collisions/jobs") or
+                        (path.startswith("/api/simulations/") and path != "/api/simulations/capabilities")):
+                    owner = raw_headers.get("x-kessler-session-id", "").strip()
+                    if not 16 <= len(owner) <= 128 or not owner.isascii():
+                        resp = JSONResponse(status_code=400, content={"detail": "A browser session ID is required."})
+                        await resp(scope, receive, send)
+                        return
                 is_admin_route = (
                     path.startswith("/api/sentinel/telegram")
                     or path.startswith("/api/sentinel/alerts")
@@ -364,5 +371,7 @@ def readiness_check():
         "total_tracked": summary["total_tracked"],
         "data_source_status": satellite_service.get_data_source_status(),
         "offline_mode": satellite_service._is_offline_mode(),
+        "archive_reference_utc": app_config.KESSLER_DEMO_REFERENCE_TIME,
+        "revision": getattr(app.state, "revision", None),
         "session_store_initialized": bool(stats["initialized"]),
     }

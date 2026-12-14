@@ -497,47 +497,45 @@ export function ManeuversView() {
     const generation = selection.current;
     setIsRescreeningSpacecraft(true);
     try {
-      const startIso =
-        latestScreening?.summary.evaluation_reference_time_utc ??
-        (clockMode === 'realtime'
-          ? realtimeAnchorMs !== null
-            ? new Date().toISOString()
-            : undefined
-          : backendReferenceTimeMs
-            ? new Date(backendReferenceTimeMs).toISOString()
-            : undefined);
+      if (!activeEvent || !secondaryObj || !latestScreening) return;
+      const tca = Date.parse(activeEvent.tca_utc);
+      const parent = latestScreening.summary;
+      const reference = Date.parse(parent.evaluation_reference_time_utc);
+      if (!Number.isFinite(tca) || !Number.isFinite(reference) || tca <= reference) {
+        setErrorMsg('Select an upcoming encounter relative to the screening reference.');
+        return;
+      }
+      // Keep the encounter inside a bounded interval even for a multi-day parent job.
+      const start = Math.max(reference, tca - 3 * 3600_000);
       const res = await fetchCollisionScreen({
         mode: 'single_vs_all',
         targetNoradId,
-        startTime: startIso,
+        startTime: new Date(start).toISOString(),
         horizonHours: 6,
-        thresholdKm: 25,
-        coarseStepSeconds: 60,
+        thresholdKm: parent.threshold_km,
+        coarseStepSeconds: Math.min(60, parent.coarse_step_seconds),
         limit: 100,
       });
       if (generation !== selection.current) return;
-      if (res.summary.completeness !== 'complete') {
-        setErrorMsg(`Rescreen remains partial (${res.summary.fully_screened_pairs}/${res.summary.eligible_pairs} pairs). ${res.summary.warnings.join(' ')}`);
+      const coverage = res.summary;
+      if (coverage.completeness !== 'complete') {
+        setErrorMsg(`Rescreen remains ${coverage.completeness} (${coverage.fully_screened_pairs}/${coverage.eligible_pairs} pairs). ${coverage.warnings.join(' ')}`);
+        return;
+      }
+      const secId = secondaryObj.norad_cat_id;
+      const distance = (e: ConjunctionEvent) => Math.abs(Date.parse(e.tca_utc) - tca);
+      const matchingEv = res.events.filter((e) =>
+        e.dataset_id === coverage.dataset_id && distance(e) <= 60_000 &&
+        ((e.object_a.norad_cat_id === targetNoradId && e.object_b.norad_cat_id === secId) ||
+         (e.object_b.norad_cat_id === targetNoradId && e.object_a.norad_cat_id === secId)),
+      ).sort((a, b) => distance(a) - distance(b))[0];
+      if (!matchingEv) {
+        setErrorMsg('No matching pair within one minute of the selected TCA. Original evidence retained. Review the latest Conjunctions before proceeding.');
         return;
       }
       setLatestScreening(res);
-      setDatasetIdentity(res.summary.dataset_id);
-      const secId = secondaryObj?.norad_cat_id;
-      const matchingEv =
-        (secId != null
-          ? res.events.find(
-              (e) =>
-                (e.object_a.norad_cat_id === targetNoradId && e.object_b.norad_cat_id === secId) ||
-                (e.object_b.norad_cat_id === targetNoradId && e.object_a.norad_cat_id === secId),
-            )
-          : undefined) ?? res.events[0];
-      if (matchingEv) {
-        bindConjunctionEvent(matchingEv);
-      } else {
-        setErrorMsg(
-          `Complete 6 h screening for NORAD ${targetNoradId} found no close approaches within 25 km. Open Conjunctions to adjust horizon or threshold.`,
-        );
-      }
+      setDatasetIdentity(coverage.dataset_id);
+      bindConjunctionEvent(matchingEv);
     } catch (err) {
       if (generation === selection.current) handleApiError(err, 'Failed running complete Single-vs-All rescreening.');
     } finally {
@@ -638,7 +636,7 @@ export function ManeuversView() {
     }
     if (reqVal > 0) {
       const causes: string[] = [];
-      if (parentScreeningIncomplete) causes.push('incomplete (PARTIAL) parent screening');
+      if (parentScreeningIncomplete) causes.push('incomplete parent screening');
       if (evidence?.freshness.some((f) => f !== 'fresh')) causes.push(`stale orbital data (${evidence.freshness.join(' / ')})`);
       if (result?.warnings.some((w) => /disagreement|cross-burn/i.test(w))) causes.push('numerical/SGP4 model disagreement');
       items.push({
@@ -792,7 +790,7 @@ export function ManeuversView() {
               className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-l-[#946200] bg-[#FEF7E6] px-4 py-3 text-sm text-[#3B4558] rounded-r-xl"
             >
               <div>
-                <strong className="text-[#946200]">Incomplete parent screening (PARTIAL):</strong>{' '}
+                <strong className="text-[#946200]">Incomplete parent screening ({latestScreening?.summary.completeness.toUpperCase()}):</strong>{' '}
                 Parent conjunction screening had incomplete coverage, which forces maneuver candidates to require additional validation. Run a complete Single-vs-All rescreen to refresh trusted evidence.
               </div>
               <Button
@@ -801,7 +799,7 @@ export function ManeuversView() {
                 disabled={busy || isRescreeningSpacecraft || !targetNoradId}
                 onClick={handleRescreenCompleteForTarget}
               >
-                {isRescreeningSpacecraft ? 'Rescreening...' : 'Rescreen Complete (6 h)'}
+                {isRescreeningSpacecraft ? 'Rescreening...' : 'Rescreen around TCA (6 h)'}
               </Button>
             </div>
           ) : null}

@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
+from app import config
 from app.models.decision_support import (
     DecisionIntent,
     DecisionOutcomeStatus,
@@ -671,7 +672,7 @@ async def handle_simulation_decision_support(
         dataset_id=snapshot.dataset_id,
         data_origin=(
             DataOriginKind.FIXED_DEMONSTRATION
-            if snapshot.source_type == SimulationSourceType.ARCHIVED_DEMO
+            if snapshot.source_type == SimulationSourceType.ARCHIVED_DEMO or config.KESSLER_DEMO_REFERENCE_TIME
             else DataOriginKind.PERSISTED_OR_STALE
         ),
         evaluation_reference_time_utc=snapshot.evaluation_reference_time_utc,

@@ -293,6 +293,16 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
   const [flightDirectorTurns, setFlightDirectorTurns] = useState<FlightDirectorTurnItem[]>([]);
 
   useEffect(() => {
+    const restore = () => {
+      const next = readInitialUrlState();
+      setActiveTabState(next.tab);
+      setSelectedNoradId(next.noradId);
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
+
+  useEffect(() => {
     if (typeof window === 'undefined' || !window.history?.replaceState) return;
     try {
       const url = new URL(window.location.href);
@@ -307,7 +317,8 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
           url.searchParams.set('norad', 'none');
         }
       }
-      window.history.replaceState(null, '', url.pathname + url.search);
+      const method = readInitialUrlState().tab === activeTab ? 'replaceState' : 'pushState';
+      window.history[method](null, '', url.pathname + url.search);
     } catch {
       // Safe no-op in non-browser harnesses
     }

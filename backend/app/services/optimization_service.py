@@ -1220,7 +1220,10 @@ def optimize_avoidance_maneuver(
             for c in final_candidates
         ):
             opt_status = OptimizationStatus.FAILED
-            warnings.append("No candidate produced a complete valid propagation.")
+            if nominal_ref.baseline_suitability_status == SimulationSuitabilityStatus.UNSUITABLE_EXCESSIVE_DISAGREEMENT:
+                warnings.append("The numerical baseline disagrees excessively with SGP4. No maneuver can be validated for this window.")
+            else:
+                warnings.append("No candidate produced a complete valid propagation.")
         elif final_candidates:
             opt_status = OptimizationStatus.NO_SUITABLE_CANDIDATE
         else:

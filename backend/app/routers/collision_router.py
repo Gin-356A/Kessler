@@ -262,7 +262,7 @@ def submit_collision_job(
     try:
         effective_req = (
             payload.model_copy(update={"session_id": x_kessler_session_id})
-            if payload.session_id is None and x_kessler_session_id is not None
+            if x_kessler_session_id is not None
             else payload
         )
         status_resp, http_code = collision_job_service.get_job_manager().submit_job(effective_req)

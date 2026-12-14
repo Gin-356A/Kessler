@@ -660,6 +660,7 @@ def _resolve_maneuver_context(sel: GroundedContextSelection) -> ResolvedPhysicsC
                 "reconstruction_consistent": recon_ok,
                 "modeled_constraints_met": bool(
                     fa.final_status == FinalAssessmentStatus.SCREENED_CANDIDATE_MEETS_MODELED_CONSTRAINTS
+                    and (fa.secondary_screening is None or fa.secondary_screening.conflict_count == 0)
                     and recon_ok
                     and sec_comp_ok
                     and suit_ok

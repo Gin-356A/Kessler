@@ -78,6 +78,9 @@ def evaluate_modeled_constraints(fa: FinalManeuverAssessmentResponse) -> Modeled
 
     comp_val = fa.screening_completeness.value if fa.screening_completeness is not None else "unavailable"
     sec_comp_ok = fa.secondary_screening is None or fa.secondary_screening.completeness == "complete"
+    if fa.secondary_screening and fa.secondary_screening.conflict_count:
+        unresolved.append("secondary_conflicts")
+        status_ok = False
     comp_ok = (fa.screening_completeness == ScreeningCompleteness.COMPLETE) and sec_comp_ok
     if not comp_ok:
         unresolved.append(f"screening_completeness:{comp_val}")
@@ -449,10 +452,14 @@ def _build_deterministic_maneuver_conclusion(
         )
     new_cnt = len(fa.newly_introduced_encounters)
     worsened_cnt = len(fa.worsened_existing_encounters)
-    if new_cnt > 0 or worsened_cnt > 0:
+    conflicts = fa.secondary_screening.conflict_count
+    if new_cnt > 0 or worsened_cnt > 0 or conflicts:
+        meets = bool(man_outcome and man_outcome.modeled_constraints_met and not conflicts)
+        conclusion = "met within the evaluated scope" if meets else "not confirmed"
         return (
-            f"Maneuver assessment {fa.result_id} secondary screening detected {new_cnt} newly introduced and "
-            f"{worsened_cnt} worsened encounters; modeled constraints are not satisfied and operationally_approved=False."
+            f"Secondary screening detected {new_cnt} newly introduced and {worsened_cnt} worsened encounters. "
+            f"{conflicts} violated the configured constraints. Modeled constraints are {conclusion}. "
+            "The maneuver is hypothetical. operationally_approved=False."
         )
     if man_outcome is not None and man_outcome.modeled_constraints_met:
         return (
@@ -465,6 +472,12 @@ def _build_deterministic_maneuver_conclusion(
         f"Maneuver assessment {fa.result_id} detected no conflicts within the complete secondary-screening scope, "
         f"but unresolved modeled conditions remain ({unres}); operationally_approved=False."
     )
+
+
+def _show_coverage(answer: str, completeness: PhysicsCompletenessState) -> str:
+    if completeness == PhysicsCompletenessState.PARTIAL:
+        return "Incomplete physics coverage. Missing results cannot establish safety. " + answer
+    return answer
 
 
 def _format_deterministic_answer(
@@ -716,6 +729,7 @@ async def handle_decision_support(
             resolved_ctx = await asyncio.to_thread(grounded_context_service.resolve_physics_context, sel)
             risk_sum = _build_risk_summary(resolved_ctx)
             direct_ans = _format_deterministic_answer(routing.intent, resolved_ctx, comp_sum, man_outcome, fa=fa_obj, risk_sum=risk_sum)
+            direct_ans = _show_coverage(direct_ans, resolved_ctx.completeness)
             next_steps = _build_next_steps(routing.intent, risk_sum, man_outcome, comp_sum)
             new_state = session_context_service.commit_session_update(
                 session_state.session_id,
@@ -817,7 +831,7 @@ async def handle_decision_support(
     next_steps_g = _build_next_steps(routing.intent, risk_sum_g, man_outcome, comp_sum)
 
     if g_resp.execution_status == GenerationStatus.SUCCEEDED and g_resp.model_interpretation is not None:
-        direct_ans = g_resp.model_interpretation.summary
+        direct_ans = _show_coverage(g_resp.model_interpretation.summary, g_resp.physics_completeness)
         new_state = session_context_service.commit_session_update(
             session_state.session_id,
             session_state.context_version,
@@ -918,7 +932,7 @@ async def handle_decision_support(
         resolved_intent=routing.intent,
         resolved_entities=routing.resolved_entities,
         outcome_status=out_status,
-        direct_answer=fallback_ans,
+        direct_answer=_show_coverage(fallback_ans, g_resp.physics_completeness),
         authoritative_facts=g_resp.trusted_facts,
         ai_interpretation=None,
         risk_summary=risk_sum_g,

@@ -843,3 +843,19 @@ def test_optimization_envelope_routes_without_final_assessment(monkeypatch):
                                      explicit_maneuver_result_ids=("test-result",))
     result = intent_routing_service.resolve_intent_and_entities(request, state)
     assert result.maneuver_result_ids == ("test-result",)
+
+
+def test_nonconflicting_encounters_and_partial_disclosure():
+    from types import SimpleNamespace
+    fa = _syn_fa("result", _syn_event("event", "dataset", 25544, 34454))
+    secondary = SimpleNamespace(completeness="complete", reconstruction_consistency_passed=True,
+                                conflict_count=0)
+    fa = fa.model_copy(update={"secondary_screening": secondary, "newly_introduced_encounters": (object(),)})
+    outcome = decision_support_service.evaluate_modeled_constraints(fa)
+    answer = decision_support_service._build_deterministic_maneuver_conclusion(fa, outcome)
+    assert outcome.modeled_constraints_met and "met within the evaluated scope" in answer
+    assert "1 newly introduced" in answer and "operationally_approved=False" in answer
+    secondary.conflict_count = 1
+    assert not decision_support_service.evaluate_modeled_constraints(fa).modeled_constraints_met
+    assert "Incomplete" in decision_support_service._show_coverage(
+        "Result", decision_support_service.PhysicsCompletenessState.PARTIAL)

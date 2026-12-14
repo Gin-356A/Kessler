@@ -582,10 +582,14 @@ describe('Kessler product-wide redesign verification', () => {
     }
     renderWithProvider(<Harness />);
     fireEvent.click(screen.getByText('Seed partial'));
-    fireEvent.click(await screen.findByText('Rescreen Complete (6 h)'));
+    fireEvent.click(await screen.findByText('Rescreen around TCA (6 h)'));
     await screen.findAllByText(/Rescreen remains partial/);
-    fireEvent.click(screen.getByText('Rescreen Complete (6 h)'));
+    fireEvent.click(screen.getByText('Rescreen around TCA (6 h)'));
     await waitFor(() => expect(screen.queryByText(/Incomplete parent screening/)).toBeNull());
+    const start = Date.parse(queries[1]!.get('start_time')!);
+    const tca = Date.parse(partial.events[0]!.tca_utc);
+    expect(start).toBeLessThan(tca);
+    expect(start + 6 * 3600_000).toBeGreaterThan(tca);
     expect(Object.fromEntries(queries[1]!)).toMatchObject({
       mode: 'single_vs_all', target_norad_id: '25544', horizon_hours: '6',
       threshold_km: '25', coarse_step_seconds: '60', limit: '100',
@@ -1870,18 +1874,18 @@ describe('Kessler product-wide redesign verification', () => {
     await waitFor(() => {
       expect(screen.getAllByRole('button', { name: 'Plan maneuver' }).length).toBeGreaterThanOrEqual(2);
     });
-    expect(screen.getByText('1 maneuverable')).toBeInTheDocument();
+    expect(screen.getByText('1 pair with spacecraft')).toBeInTheDocument();
 
-    // Filtering by Maneuverable (1) isolates the active spacecraft row
-    fireEvent.click(screen.getByRole('button', { name: 'Maneuverable (1)' }));
+    // Filtering by With spacecraft (1) isolates the active spacecraft row
+    fireEvent.click(screen.getByRole('button', { name: 'With spacecraft (1)' }));
     expect(screen.getAllByText(/STARLINK-1039/).length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByText(/1\.250 km/)).not.toBeInTheDocument();
 
     // Unfilter, click a debris pair, and verify recovery jump button appears in inspector
-    fireEvent.click(screen.getByRole('button', { name: 'Maneuverable (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'With spacecraft (1)' }));
     fireEvent.click(screen.getByText('1.250 km'));
     expect(screen.getByRole('button', { name: 'Passive (debris pair)' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Jump to maneuverable pair' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to spacecraft pair' }));
     expect(screen.getAllByRole('button', { name: 'Plan maneuver' }).length).toBeGreaterThanOrEqual(2);
 
     // Simulate 422 coarse workload error and verify 120s step recovery

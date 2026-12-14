@@ -121,6 +121,12 @@ async def ai_chat(
         if code == AIErrorCode.CONTEXT_STALE:
             raise HTTPException(status_code=409, detail=resp.error.message)
         if code in (AIErrorCode.INFERENCE_SATURATION, AIErrorCode.RATE_LIMITED, AIErrorCode.RETRIEVAL_OVERLOADED):
+            if (code == AIErrorCode.INFERENCE_SATURATION
+                    and resp.outcome_status == DecisionOutcomeStatus.PARTIAL_RESULTS
+                    and resp.authoritative_facts):
+                return resp.model_copy(update={
+                    "direct_answer": "Model capacity unavailable. Showing verified calculations only. " + resp.direct_answer
+                })
             raise HTTPException(status_code=429, detail=resp.error.message)
         if code == AIErrorCode.SERVICE_SHUTTING_DOWN:
             raise HTTPException(status_code=503, detail=resp.error.message)

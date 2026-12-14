@@ -742,7 +742,8 @@ def create_scenario_from_conjunction(
             session_id=session_id,
             mode=req.mode,
             source_type=SimulationSourceType.TRUSTED_CONJUNCTION,
-            source_label="Trusted screening evidence",
+            source_label=("Archived screening replay" if config.KESSLER_DEMO_REFERENCE_TIME
+                          else "Trusted screening evidence"),
             event=event,
             completeness=completeness,
             eval_ref_time=eval_ref_time,

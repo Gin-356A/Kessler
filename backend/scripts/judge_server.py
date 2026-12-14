@@ -57,6 +57,9 @@ if mode == "archive":
     if collision_service.compute_dataset_id(records) != "75bafbb28162f599":
         raise SystemExit("Archive identity mismatch")
 from app.main import app
+import subprocess
+revision = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+app.state.revision = revision.stdout.strip() if revision.returncode == 0 else None
 import logging
 from logging.handlers import RotatingFileHandler
 handler = RotatingFileHandler(data / "judge.log", maxBytes=1048576, backupCount=2)

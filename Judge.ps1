@@ -51,7 +51,7 @@ if ($Action -in "start","restart" -and !$worker) {
 }
 if (!$worker -or $worker.HasExited) { throw "No managed worker" }
 $info=Get-Content $state -Raw | ConvertFrom-Json
-if ($Action -eq "start" -and ($info.mode -ne $Mode -or $info.origin -ne $Origin)) { throw "Use restart to change mode or origin" }
+if ($Action -eq "start" -and ($info.mode -ne $Mode -or $info.origin -ne $Origin -or [bool]$info.requireAuth -ne [bool]$RequireAuth)) { throw "Use restart to change mode, origin or access policy" }
 $r=Invoke-RestMethod "$url/ready" -TimeoutSec 5
 if ($r.total_tracked -lt 2000 -or !$r.session_store_initialized) { throw "Catalog/session check failed" }
 if ($Action -ne "health") {

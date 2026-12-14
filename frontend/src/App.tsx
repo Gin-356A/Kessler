@@ -269,6 +269,11 @@ function DashboardShell() {
           : 'airglow-canvas flex min-h-screen flex-col text-[#0B1220]'
       }
     >
+      {readinessQ.data?.archive_reference_utc && (
+        <div role="status" className="bg-amber-100 text-center text-sm font-semibold text-amber-950">
+          Archived replay • {readinessQ.data.archive_reference_utc} • Historical predictions
+        </div>
+      )}
       <TopNavBar
         health={healthQ.data}
         readiness={readinessQ.data}

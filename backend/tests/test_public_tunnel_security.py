@@ -340,6 +340,10 @@ def test_public_access_mode_opens_dashboard_and_protects_admin_routes(monkeypatc
         headers={"X-Kessler-Demo-Code": "stale-expired-token-123"},
     ).status_code == 200
     assert client.get("/api/sentinel/status").status_code == 200
+    for route in ("/api/collisions/jobs/test", "/api/simulations/test/report.pdf"):
+        assert client.get(route).status_code == 400
+        assert client.get(route, headers={"X-Kessler-Session-Id": "short"}).status_code == 400
+    assert client.get("/api/simulations/capabilities").status_code == 200
 
     # Admin/sensitive endpoints strictly require the admin code (401 with admin detail)
     for method, route in [

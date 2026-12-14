@@ -340,12 +340,26 @@ export function SentinelView({ satellites }: SentinelViewProps) {
     }
   };
 
+  const visitorScanRunning = useRef(false);
+  const visitorRevision = useRef(0);
+  useEffect(() => {
+    visitorRevision.current++;
+    setVisitorLastScanComplete(false);
+    setVisitorLastScanAt(null);
+    setVisitorEncounters([]);
+  }, [visitorWatchlist, horizonHours]);
+
   const runVisitorScan = async () => {
+    if (visitorScanRunning.current) return;
+    const revision = visitorRevision.current;
     const items = effectiveWatchlistItems;
     if (items.length === 0) {
       setActionError('Add at least one satellite to your session watchlist before scanning.');
       return;
     }
+    visitorScanRunning.current = true;
+    setVisitorLastScanComplete(false);
+    setVisitorEncounters([]);
     setBusyAction('scan');
     setActionError(null);
     setVisitorConfigNote(null);
@@ -354,7 +368,9 @@ export function SentinelView({ satellites }: SentinelViewProps) {
       const collected: SentinelEncounterSummary[] = [];
       const seenKeys = new Set<string>();
       let allComplete = true;
+      let dataset: string | undefined;
       for (const item of items) {
+        if (revision !== visitorRevision.current) return;
         const scr = await fetchCollisionScreen({
           mode: 'single_vs_all',
           targetNoradId: item.norad_cat_id,
@@ -363,22 +379,25 @@ export function SentinelView({ satellites }: SentinelViewProps) {
           thresholdKm: 15,
           limit: 25,
         });
-        if (scr.summary.completeness !== 'complete') {
+        if (dataset && dataset !== scr.summary.dataset_id) {
+          throw new Error('Catalog changed during the scan. Run Scan Now again.');
+        }
+        dataset = scr.summary.dataset_id;
+        if (scr.summary.completeness !== 'complete' || scr.summary.freshness !== 'fresh' ||
+            scr.summary.is_truncated || scr.summary.offline_mode) {
           allComplete = false;
         }
         const evIds = scr.events.map((e) => e.event_id);
         const riskMap = new Map<string, { score: number; level: 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL' }>();
         if (evIds.length > 0) {
-          try {
-            const batch = await assessConjunctionRisk({ conjunctionEventIds: evIds });
-            for (const r of batch.assessments) {
-              riskMap.set(r.event_id, {
-                score: r.risk_score,
-                level: r.risk_classification,
-              });
-            }
-          } catch {
-            // Fall back to separation-only display if risk batch fails
+          const batch = await assessConjunctionRisk({
+            conjunctionEventIds: evIds, referenceTimeUtc: scr.summary.evaluation_reference_time_utc,
+          });
+          for (const r of batch.assessments) {
+            riskMap.set(r.event_id, {
+              score: r.risk_score,
+              level: r.risk_classification,
+            });
           }
         }
         for (const ev of scr.events) {
@@ -389,6 +408,7 @@ export function SentinelView({ satellites }: SentinelViewProps) {
           if (seenKeys.has(dedupKey)) continue;
           seenKeys.add(dedupKey);
           const risk = riskMap.get(ev.event_id);
+          if (!risk) throw new Error('Risk assessment unavailable. Coverage unknown.');
           collected.push({
             event_id: ev.event_id,
             dataset_id: ev.dataset_id,
@@ -400,12 +420,13 @@ export function SentinelView({ satellites }: SentinelViewProps) {
             time_remaining_seconds: ev.time_until_tca_seconds,
             miss_distance_km: ev.minimum_separation_km,
             relative_velocity_km_s: ev.relative_speed_km_s,
-            risk_level: risk?.level ?? 'LOW',
-            risk_score: risk?.score ?? 0,
-            is_archived_demo: false,
+            risk_level: risk.level,
+            risk_score: risk.score,
+            is_archived_demo: scr.summary.reference_time_mode === 'fixed_demo',
           });
         }
       }
+      if (revision !== visitorRevision.current) return;
       collected.sort((a, b) => a.miss_distance_km - b.miss_distance_km);
       setVisitorEncounters(collected);
       setVisitorLastScanAt(new Date().toISOString());
@@ -414,8 +435,10 @@ export function SentinelView({ satellites }: SentinelViewProps) {
         setVisitorConfigNote('Public visitor scans are capped at 24 hours per scan to protect shared compute resources.');
       }
     } catch (err) {
+      setVisitorLastScanAt(null);
       setActionError(err instanceof Error ? err.message : 'Visitor scan failed.');
     } finally {
+      visitorScanRunning.current = false;
       setBusyAction(null);
     }
   };
@@ -1024,6 +1047,9 @@ export function SentinelView({ satellites }: SentinelViewProps) {
           <p className="mb-2 text-xs text-[#3B4558]">The risk score is a heuristic. It does not measure collision probability.</p>
           {status?.catalog_refresh.data_freshness === 'stale' &&
             <p role="alert" className="text-xs text-[#A8163D]">Stale orbital data. Predictions may be incomplete.</p>}
+          {isPublicVisitor && effectiveAnyScanAt && !visitorLastScanComplete && !scanning && (
+            <p role="alert">Incomplete, stale, offline or truncated results. Current coverage is uncertain.</p>
+          )}
           {statusQ.isError || scanning || (!isPublicVisitor && status?.worker_state === 'failed') ? (
             <p role="status" className="p-3 text-xs">{statusQ.isError ? 'Current results unavailable.'
               : scanning ? 'Screening in progress...' : 'Scan failed. Coverage unknown.'}</p>
@@ -1031,7 +1057,7 @@ export function SentinelView({ satellites }: SentinelViewProps) {
             <div className="rounded-xl border border-dashed border-[#0B1220]/20 p-6 text-center text-xs text-[#3B4558]">
               No Sentinel scan executed yet. Add satellites to the watchlist and click <strong>Scan Now</strong> or <strong>Start Monitoring</strong>.
             </div>
-          ) : effectiveEncounters.length === 0 && (!isPublicVisitor && (!status?.last_scan_complete || status?.worker_health !== 'healthy' || status?.last_error || !status?.monitored_satellite_count || status?.catalog_refresh.data_freshness === 'stale')) ? (
+          ) : effectiveEncounters.length === 0 && (isPublicVisitor ? !visitorLastScanComplete || status?.catalog_refresh.data_freshness === 'stale' : (!status?.last_scan_complete || status?.worker_health !== 'healthy' || status?.last_error || !status?.monitored_satellite_count || status?.catalog_refresh.data_freshness === 'stale')) ? (
             <div role="status" className="rounded-xl bg-[#FFF7E0] p-4 text-xs">
               {status?.last_error || 'No complete current scan available. Check monitoring status and data freshness.'}
             </div>

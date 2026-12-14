@@ -130,7 +130,11 @@ def build_simulation_report(
         ai_interpretation_status=ai_status,
         ai_evidence_version=ai_ver_used,
         citations=citations_out,
-        disclosures_and_limitations=snapshot.scientific_limitations,
+        disclosures_and_limitations=[
+            *snapshot.scientific_limitations,
+            *(["Simulation Lab compares its own trajectories. Its adjusted miss distance cannot substitute for the optimizer's numerical baseline and secondary screening."]
+              if snapshot.maneuver_comparison is not None else []),
+        ],
     )
 
 

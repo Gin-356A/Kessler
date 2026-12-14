@@ -1179,9 +1179,12 @@ export function ConjunctionsView({
                 Screening {summary.completeness} ({summary.fully_screened_pairs}/{summary.eligible_pairs} pairs)
               </Badge>
               {events.length > 0 ? (
-                <Badge tone={maneuverableEvents.length > 0 ? 'mint' : 'amber'}>
-                  {maneuverableEvents.length} maneuverable
-                </Badge>
+                <>
+                  <Badge tone="neutral">
+                    {maneuverableEvents.length} {maneuverableEvents.length === 1 ? 'pair' : 'pairs'} with spacecraft
+                  </Badge>
+                  <span className="text-xs text-slate-700">Maneuver capability and solution validity require separate checks.</span>
+                </>
               ) : null}
               <span className="text-xs">
                 {summary.screening_mode.replaceAll('_', ' ')} ? {summary.threshold_km} km ? {summary.horizon_hours} h requested at {summary.coarse_step_seconds} s
@@ -1402,7 +1405,7 @@ export function ConjunctionsView({
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
                       >
-                        Plan maneuver
+                        {summary?.completeness === 'complete' ? 'Plan maneuver' : 'Review incomplete screening'}
                       </Button>
                     ) : (
                       <>
@@ -1423,7 +1426,7 @@ export function ConjunctionsView({
                               setApproachOffsetMin(0);
                             }}
                           >
-                            Jump to maneuverable pair
+                            Jump to spacecraft pair
                           </Button>
                         ) : (
                           <Button
@@ -1731,7 +1734,7 @@ export function ConjunctionsView({
                         maneuverableOnly ? 'glass-active-pill text-[#0B1220] font-semibold' : 'bg-[#FFFFFF]/80 text-[#3B4558] hover:text-[#0B1220]',
                       )}
                     >
-                      Maneuverable ({maneuverableEvents.length})
+                      With spacecraft ({maneuverableEvents.length})
                     </button>
 
                     <Select
@@ -1915,7 +1918,7 @@ export function ConjunctionsView({
                                         window.scrollTo({ top: 0, behavior: 'smooth' });
                                       }}
                                     >
-                                      Plan maneuver
+                                      {summary?.completeness === 'complete' ? 'Plan maneuver' : 'Review incomplete screening'}
                                     </Button>
                                   ) : (
                                     <span
