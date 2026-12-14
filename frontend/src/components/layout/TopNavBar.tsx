@@ -216,7 +216,7 @@ export function TopNavBar({
     closeModalDialog(helpDialogRef.current);
   };
 
-  const apiDocsHref = `${frontendEnv.apiBaseUrl || 'http://127.0.0.1:8000'}/docs`;
+  const apiDocsHref = frontendEnv.apiBaseUrl + '/docs';
 
   return (
     <>
@@ -474,7 +474,7 @@ export function TopNavBar({
                         <span>Sources</span>
                         <ExternalLink className="h-3.5 w-3.5 text-[#3B4558]" aria-hidden="true" />
                       </a>
-                      <a
+                      {import.meta.env.DEV && <a
                         href={apiDocsHref}
                         target="_blank"
                         rel="noreferrer"
@@ -482,7 +482,7 @@ export function TopNavBar({
                       >
                         <span>API docs</span>
                         <ExternalLink className="h-3.5 w-3.5 text-[#3B4558]" aria-hidden="true" />
-                      </a>
+                      </a>}
                     </div>
                     <p className="px-3 pt-1 text-xs text-[#3B4558]">
                       Credits: NASA&apos;s Scientific Visualization Studio (intro video).
@@ -720,7 +720,7 @@ export function TopNavBar({
                 <span>Sources</span>
                 <ExternalLink className="h-4 w-4 text-[#3B4558]" aria-hidden="true" />
               </a>
-              <a
+              {import.meta.env.DEV && <a
                 href={apiDocsHref}
                 target="_blank"
                 rel="noreferrer"
@@ -728,7 +728,7 @@ export function TopNavBar({
               >
                 <span>API docs</span>
                 <ExternalLink className="h-4 w-4 text-[#3B4558]" aria-hidden="true" />
-              </a>
+              </a>}
             </div>
             <p className="px-1 pt-0.5 text-xs text-[#3B4558]">
               Credits: NASA&apos;s Scientific Visualization Studio (intro video).
