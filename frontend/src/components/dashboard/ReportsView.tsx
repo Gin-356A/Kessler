@@ -14,14 +14,32 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
   const {
     latestScreening,
     latestRiskByEventId,
-    latestManeuverAssessment,
-    latestManeuverSimulation,
+    latestManeuverAssessment: assessment,
+    latestManeuverSimulation: simulation,
+    conjunctionContext,
     latestSimulationScenario,
     latestSimulationAvoidance,
     latestSimulationAiResponse,
     setActiveTab,
     datasetIdentity,
   } = useMissionControl();
+
+  const latestManeuverAssessment = assessment &&
+    (!latestScreening || (latestScreening.summary.dataset_id === assessment.dataset_id &&
+      latestScreening.events.some(e => e.event_id === assessment.conjunction_event_id))) &&
+    (!conjunctionContext.eventId || (conjunctionContext.eventId === assessment.conjunction_event_id &&
+      conjunctionContext.datasetId === assessment.dataset_id)) ? assessment : null;
+  const burn = latestManeuverAssessment?.selected_delta_v;
+  const latestManeuverSimulation = simulation && burn && latestManeuverAssessment &&
+    simulation.integration_status === 'completed' &&
+    simulation.target_norad_id === latestManeuverAssessment.search_evidence?.requested.target_norad_id &&
+    simulation.dynamics?.dynamics_model === latestManeuverAssessment.search_evidence?.dynamics &&
+    simulation.dataset_id === latestManeuverAssessment.dataset_id &&
+    simulation.conjunction_event_id === latestManeuverAssessment.conjunction_event_id &&
+    simulation.maneuver_time_utc === latestManeuverAssessment.selected_burn_time_utc &&
+    simulation.delta_v.radial_m_s === burn.radial_m_s &&
+    simulation.delta_v.along_track_m_s === burn.along_track_m_s &&
+    simulation.delta_v.cross_track_m_s === burn.cross_track_m_s ? simulation : null;
 
   const prefersReduced = useReducedMotion();
   const [riskOnlyFilter, setRiskOnlyFilter] = useState(false);
@@ -369,7 +387,7 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
                   <div className="border-l-2 border-black bg-white p-3.5 flex items-start gap-2.5">
                     <AlertTriangle className="h-4 w-4 shrink-0 text-black mt-1" aria-hidden="true" />
                     <div>
-                      <strong>Maneuver dataset</strong> <code>{latestManeuverAssessment.dataset_id}</code>. <strong>Hypothetical Simulation Notice:</strong> Capability status is <code>{latestManeuverAssessment.capability_status}</code> and operational approval is strictly <code>false</code>. Propagation uses central gravity + J2 via DOP853; solar radiation pressure and finite burn losses are excluded.
+                      <strong>Maneuver dataset</strong> <code>{latestManeuverAssessment.dataset_id}</code>. <strong>Hypothetical Simulation Notice:</strong> Capability status is <code>{latestManeuverAssessment.capability_status}</code> and operational approval is strictly <code>false</code>. Propagation uses {latestManeuverAssessment.search_evidence?.dynamics === 'central_gravity' ? 'central gravity' : 'central gravity + J2'} via DOP853. Solar radiation pressure and finite burn losses are excluded.
                     </div>
                   </div>
 
@@ -422,6 +440,10 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
                         {latestManeuverAssessment.secondary_screening.coverage.eligible_objects} eligible catalog objects ({latestManeuverAssessment.secondary_screening.completeness}). Conflicts: {latestManeuverAssessment.secondary_screening.conflict_count} ({latestManeuverAssessment.secondary_screening.newly_introduced_count} newly introduced, {latestManeuverAssessment.secondary_screening.worsened_existing_count} worsened).
                       </p>
                     </div>
+                  ) : latestManeuverAssessment.evaluated_finalist_outcomes.length ? (
+                    latestManeuverAssessment.evaluated_finalist_outcomes.map(f => (
+                      <p key={f.candidate_id}>Finalist {f.candidate_id} · {f.final_status} · {f.coverage.fully_assessed_objects}/{f.coverage.eligible_objects} objects ({f.completeness}) · {f.conflict_count} detected conflicts</p>
+                    ))
                   ) : (
                     <p className="text-base text-black">
                       Secondary catalog screening not completed for this study; treat unscreened catalog crossings as unverified.
@@ -547,7 +569,7 @@ export function ReportsView({ summary }: { summary?: SatelliteSummaryResponse })
                 {matchingAiResponse ? (
                   <div className="border border-black p-4 space-y-3 text-sm">
                     <div className="font-semibold text-black">
-                      Flight Director Assessment ({matchingAiResponse.outcome_status})
+                      Kessler Intelligence Assessment ({matchingAiResponse.outcome_status})
                     </div>
                     <SafeMarkdown content={matchingAiResponse.direct_answer} className="text-sm text-black" />
                     {matchingAiResponse.outcome_status === 'succeeded_grounded' &&

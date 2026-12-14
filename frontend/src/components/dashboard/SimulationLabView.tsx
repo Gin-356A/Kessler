@@ -550,16 +550,11 @@ export function SimulationLabView() {
                   ? 'Mode B: Hypothetical Collision (Counterfactual)'
                   : 'Mode A: Predicted Close Approach (Genuine)'}
               </Badge>
-            ) : (
-              <Badge tone="neutral">Isolated Trajectory Lab</Badge>
-            )}
+            ) : null}
             {hasUnappliedConfig ? (
               <Badge tone="amber">Unapplied config changes</Badge>
             ) : null}
           </div>
-          <p className="mt-1 text-sm text-[#475569]">
-            3D encounter playback, counterfactual impact dispersion, and DOP853 avoidance visualization separated from genuine orbital evidence.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -572,7 +567,7 @@ export function SimulationLabView() {
                 onClick={() => void handleAnalyzeWithFlightDirector()}
               >
                 <Activity className="h-3.5 w-3.5" />
-                Analyze with Flight Director
+                Analyze with Kessler Intelligence
               </Button>
               <Button
                 size="sm"

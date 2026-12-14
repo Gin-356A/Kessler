@@ -1490,7 +1490,7 @@ export function ConjunctionsView({
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
                     >
-                      Ask Flight Director
+                      Ask Kessler Intelligence
                     </Button>
                   </div>
 

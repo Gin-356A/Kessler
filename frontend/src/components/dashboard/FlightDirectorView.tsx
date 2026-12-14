@@ -7,11 +7,9 @@ import {
   BookOpen,
   Bot,
   Crosshair,
-  Database,
   ExternalLink,
   Navigation,
   RefreshCw,
-  Search,
   Send,
   ShieldAlert,
   Trash2,
@@ -23,7 +21,6 @@ import {
   getAiSession,
   getCollisionClientSessionId,
   resetAiSession,
-  retrieveKnowledgeEvidence,
   sendAiChat,
 } from '@/api/endpoints';
 import { CesiumGlobe } from '@/components/globe/CesiumGlobe';
@@ -36,7 +33,6 @@ import { cn } from '@/lib/utils';
 import { useMissionControl } from '@/state/missionControlContext';
 import type {
   AIStatusResponse,
-  KnowledgeRetrievalResponse,
   KnowledgeStatusResponse,
   LatestCollisionSummaryResponse,
   OrbitPredictionResponse,
@@ -59,7 +55,6 @@ const SIMULATION_QUICK_PROMPTS = [
 
 export function FlightDirectorView({
   aiStatus,
-  knowledgeStatus,
   readiness,
   collisionSummary,
   selectedRecord,
@@ -100,7 +95,6 @@ export function FlightDirectorView({
   } = useMissionControl();
 
   const prefersReduced = useReducedMotion();
-  const [railTab, setRailTab] = useState<'context' | 'knowledge'>('context');
   const [queryInput, setQueryInput] = useState('');
   const [bindSatellite, setBindSatellite] = useState(true);
   const [bindConjunction, setBindConjunction] = useState(true);
@@ -112,11 +106,6 @@ export function FlightDirectorView({
   const [sessionBusy, setSessionBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
-
-  const [kbQuery, setKbQuery] = useState('');
-  const [kbLoading, setKbLoading] = useState(false);
-  const [kbError, setKbError] = useState<string | null>(null);
-  const [kbResult, setKbResult] = useState<KnowledgeRetrievalResponse | null>(null);
 
   const llmModelName = aiStatus?.llm.model_id ?? aiStatus?.llm.model ?? 'Configured';
   const assessment = latestScreening?.summary ?? collisionSummary?.summary;
@@ -221,13 +210,13 @@ export function FlightDirectorView({
       const msg =
         err instanceof KesslerApiError
           ? err.isRateLimited
-            ? `${err.detail || 'Flight Director capacity busy'} (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before sending again.`
+            ? `${err.detail || 'Kessler Intelligence capacity busy'} (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before sending again.`
             : err.isConflict
               ? 'Session version conflict (HTTP 409). Reset session or inspect latest state before retrying.'
               : err.detail
           : err instanceof Error
             ? err.message
-            : 'Flight Director request failed.';
+            : 'Kessler Intelligence request failed.';
       setErrorMsg(msg);
       setFlightDirectorTurns((prev) => [
         ...prev,
@@ -289,28 +278,6 @@ export function FlightDirectorView({
     }
   };
 
-  const handleKnowledgeSearch = async () => {
-    const q = kbQuery.trim();
-    if (!q || kbLoading) return;
-    setKbError(null);
-    setKbLoading(true);
-    try {
-      const preferredMode = knowledgeStatus?.embedding_model_provisioned
-        ? 'hybrid_reranked'
-        : 'lexical_only';
-      const res = await retrieveKnowledgeEvidence({
-        query: q,
-        top_k: 5,
-        mode: preferredMode,
-      });
-      setKbResult(res);
-    } catch (err) {
-      setKbError(err instanceof Error ? err.message : 'Knowledge retrieval failed.');
-    } finally {
-      setKbLoading(false);
-    }
-  };
-
   return (
     <div id="main-workspace" className="relative flex-1 airglow-canvas flex flex-col">
       <PageOrbitalBackdrop variant="flight-director" />
@@ -321,11 +288,8 @@ export function FlightDirectorView({
           <div className="px-6 py-5 flex flex-wrap items-end justify-between gap-4 border-b border-[#0B1220]/12">
             <div className="max-w-2xl space-y-1.5">
               <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[#0B1220]">
-                Flight Director console
+                Kessler Intelligence Console
               </h1>
-              <p className="text-base text-[#3B4558]">
-                Deterministic physics answers anchored cleanly to the selected spacecraft, encounter context, and NASA CARA guidelines.
-              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
               <Badge tone={flightDirectorContext.sessionId ? 'periwinkle' : 'neutral'}>
@@ -336,13 +300,10 @@ export function FlightDirectorView({
               <Badge tone={aiStatus?.llm.enabled ? 'mint' : 'amber'}>
                 {aiStatus ? (aiStatus.llm.enabled ? `AI: ${llmModelName}` : 'Physics-only mode (AI off)') : 'AI status pending'}
               </Badge>
-              <Badge tone="neutral">
-                Handbooks: {knowledgeStatus?.eligible_chunks_count ?? '—'} excerpts
-              </Badge>
               <Button
                 variant="default"
                 disabled={sessionBusy || !flightDirectorContext.sessionId}
-                title={!flightDirectorContext.sessionId ? 'Start a Flight Director query before resetting session context' : 'Reset conversation turns'}
+                title={!flightDirectorContext.sessionId ? 'Start a Kessler Intelligence query before resetting session context' : 'Reset conversation turns'}
                 onClick={handleResetSession}
               >
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
@@ -483,161 +444,76 @@ export function FlightDirectorView({
               ) : null}
             </div>
 
-            <div role="tablist" aria-label="Inspector mode" className="grid grid-cols-2 gap-1 rounded-2xl bg-[#FFFFFF]/80 border border-[#0B1220]/12 mx-4 my-2 p-1">
-              {(
-                [
-                  ['context', 'Mission bindings'],
-                  ['knowledge', 'Handbook search'],
-                ] as const
-              ).map(([tabKey, label]) => {
-                const selected = railTab === tabKey;
-                return (
-                  <button
-                    key={tabKey}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setRailTab(tabKey)}
-                    className={cn(
-                      'glass-control-item min-h-12 h-12 rounded-[14px] px-2 text-sm sm:text-base font-medium cursor-pointer',
-                      selected ? 'glass-active-pill text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
-                    )}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {railTab === 'context' ? (
-              <div className="divide-y divide-[#0B1220]/12 text-base">
-                <section className="p-5 space-y-2">
-                  <h2 className="font-semibold text-[#0B1220]">Active entity bindings</h2>
-                  <div className="space-y-1 text-[#3B4558]">
-                    <label className="min-h-12 flex items-center justify-between gap-2 cursor-pointer">
-                      <span className="flex items-center gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={bindSatellite}
-                          onChange={(e) => setBindSatellite(e.target.checked)}
-                          className="h-5 w-5 accent-[#0B1220]"
-                        />
-                        <span>Spacecraft telemetry</span>
-                      </span>
-                      <span className="text-sm font-medium text-[#0B1220] tabular-nums">
-                        {selectedNoradId ? `#${selectedNoradId}` : 'None'}
-                      </span>
+            <h2 className="px-5 pt-5 text-base font-semibold text-[#0B1220]">Mission bindings</h2>
+            <div className="divide-y divide-[#0B1220]/12 text-base">
+              <section className="p-5 space-y-2">
+                <h3 className="font-semibold text-[#0B1220]">Active entity bindings</h3>
+                <div className="space-y-1 text-[#3B4558]">
+                  <label className="min-h-12 flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={bindSatellite}
+                        onChange={(e) => setBindSatellite(e.target.checked)}
+                        className="h-5 w-5 accent-[#0B1220]"
+                      />
+                      <span>Spacecraft telemetry</span>
+                    </span>
+                    <span className="text-sm font-medium text-[#0B1220] tabular-nums">
+                      {selectedNoradId ? `#${selectedNoradId}` : 'None'}
+                    </span>
+                  </label>
+                  <label className="min-h-12 flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={bindConjunction}
+                        onChange={(e) => setBindConjunction(e.target.checked)}
+                        className="h-5 w-5 accent-[#0B1220]"
+                      />
+                      <span>Conjunction event</span>
+                    </span>
+                    <span className="text-sm font-medium text-[#946200] tabular-nums">
+                      {conjunctionContext.eventId ? conjunctionContext.eventId.slice(0, 10) : 'None'}
+                    </span>
+                  </label>
+                  <label className="min-h-12 flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={bindManeuver}
+                        onChange={(e) => setBindManeuver(e.target.checked)}
+                        className="h-5 w-5 accent-[#0B1220]"
+                      />
+                      <span>Maneuver study</span>
+                    </span>
+                    <span className="text-sm font-medium text-[#0B1220] tabular-nums">
+                      {maneuverLink.resultId ? maneuverLink.resultId.slice(0, 10) : 'None'}
+                    </span>
+                  </label>
+                  <div className="border-t border-[#0B1220]/12 pt-2 space-y-1">
+                    <label className="min-h-12 flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeRag}
+                        onChange={(e) => setIncludeRag(e.target.checked)}
+                        className="h-5 w-5 accent-[#0B1220]"
+                      />
+                      <span>Include NASA handbook excerpts</span>
                     </label>
-                    <label className="min-h-12 flex items-center justify-between gap-2 cursor-pointer">
-                      <span className="flex items-center gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={bindConjunction}
-                          onChange={(e) => setBindConjunction(e.target.checked)}
-                          className="h-5 w-5 accent-[#0B1220]"
-                        />
-                        <span>Conjunction event</span>
-                      </span>
-                      <span className="text-sm font-medium text-[#946200] tabular-nums">
-                        {conjunctionContext.eventId ? conjunctionContext.eventId.slice(0, 10) : 'None'}
-                      </span>
+                    <label className="min-h-12 flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowLlm}
+                        onChange={(e) => setAllowLlm(e.target.checked)}
+                        className="h-5 w-5 accent-[#0B1220]"
+                      />
+                      <span>Include AI summary (optional)</span>
                     </label>
-                    <label className="min-h-12 flex items-center justify-between gap-2 cursor-pointer">
-                      <span className="flex items-center gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={bindManeuver}
-                          onChange={(e) => setBindManeuver(e.target.checked)}
-                          className="h-5 w-5 accent-[#0B1220]"
-                        />
-                        <span>Maneuver study</span>
-                      </span>
-                      <span className="text-sm font-medium text-[#0B1220] tabular-nums">
-                        {maneuverLink.resultId ? maneuverLink.resultId.slice(0, 10) : 'None'}
-                      </span>
-                    </label>
-
-                    <div className="border-t border-[#0B1220]/12 pt-2 space-y-1">
-                      <label className="min-h-12 flex items-center gap-2.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={includeRag}
-                          onChange={(e) => setIncludeRag(e.target.checked)}
-                          className="h-5 w-5 accent-[#0B1220]"
-                        />
-                        <span>Include NASA handbook excerpts</span>
-                      </label>
-                      <label className="min-h-12 flex items-center gap-2.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={allowLlm}
-                          onChange={(e) => setAllowLlm(e.target.checked)}
-                          className="h-5 w-5 accent-[#0B1220]"
-                        />
-                        <span>Include AI summary (optional)</span>
-                      </label>
-                    </div>
                   </div>
-                </section>
-              </div>
-            ) : (
-              <section className="p-5 space-y-3.5">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 text-base font-semibold text-[#0B1220]">
-                    <Database className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
-                    <span>Search NASA handbooks</span>
-                  </div>
-                  <p className="text-sm text-[#3B4558]">
-                    Query indexed NASA conjunction assessment handbooks ({knowledgeStatus?.state ?? 'checking'}).
-                  </p>
                 </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleKnowledgeSearch();
-                  }}
-                  className="flex gap-2"
-                >
-                  <Input
-                    value={kbQuery}
-                    onChange={(e) => setKbQuery(e.target.value)}
-                    placeholder="e.g. screening volume, covariance, SGP4..."
-                    aria-label="Search knowledge base"
-                  />
-                  <Button type="submit" variant="ink" disabled={kbLoading || !kbQuery.trim()}>
-                    <Search className="h-4 w-4" aria-hidden="true" />
-                    <span>Search</span>
-                  </Button>
-                </form>
-
-                {kbError ? (
-                  <div className="text-sm text-[#C81E4B]">{kbError}</div>
-                ) : kbResult ? (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center gap-2 text-sm">
-                      <Badge tone="neutral">{kbResult.actual_retrieval_mode}</Badge>
-                      <Badge tone="neutral">{kbResult.sufficiency_state}</Badge>
-                    </div>
-                    <div className="scrollable-region max-h-96 overflow-y-auto divide-y divide-[#0B1220]/12 border-t border-[#0B1220]/12">
-                      {kbResult.evidence_items.map((item) => (
-                        <div key={item.evidence_id} className="py-3 text-sm space-y-1">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-semibold text-[#0B1220]">
-                              Rank {item.rank}: {item.citation.doc_title}
-                            </span>
-                            {item.citation.page_start ? (
-                              <span className="text-sm text-[#3B4558] tabular-nums">p. {item.citation.page_start}</span>
-                            ) : null}
-                          </div>
-                          <p className="text-[#3B4558] leading-relaxed">{item.citation.supporting_text}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
               </section>
-            )}
+            </div>
           </aside>
 
           {/* Right Centered Briefing Studio */}
@@ -678,7 +554,7 @@ export function FlightDirectorView({
                 </Button>
               </div>
             ) : null}
-            <div className="flex-1 divide-y divide-[#0B1220]/12 mx-auto w-full max-w-4xl" role="log" aria-label="Flight Director conversation">
+            <div className="flex-1 divide-y divide-[#0B1220]/12 mx-auto w-full max-w-4xl" role="log" aria-label="Kessler Intelligence conversation">
               {flightDirectorTurns.length === 0 ? (
                 <div className="flex h-full min-h-[420px] flex-col items-center justify-center px-6 md:px-10 py-12 space-y-8">
                   <div className="max-w-xl text-center space-y-3">
@@ -893,7 +769,7 @@ export function FlightDirectorView({
                 className="mx-auto flex w-full max-w-4xl items-center gap-3"
               >
                 <label htmlFor="ai-query-input" className="visually-hidden">
-                  Ask Flight Director
+                  Ask Kessler Intelligence
                 </label>
                 <Input
                   id="ai-query-input"

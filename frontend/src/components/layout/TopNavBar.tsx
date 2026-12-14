@@ -64,7 +64,7 @@ const PRIMARY_NAV_ITEMS: NavItemDef[] = [
   { id: 'earth-orbit', label: 'Orbital Picture', icon: Globe2 },
   { id: 'conjunctions', label: 'Conjunctions', icon: ShieldAlert },
   { id: 'maneuvers', label: 'Maneuvers', icon: Orbit },
-  { id: 'flight-director', label: 'Flight Director', icon: Bot },
+  { id: 'flight-director', label: 'Kessler Intelligence', icon: Bot },
   { id: 'landing', label: 'Intro', icon: Film },
 ];
 
@@ -228,7 +228,7 @@ export function TopNavBar({
         Skip to main content
       </a>
 
-      <div className="glass-nav pointer-events-auto mx-auto max-w-[1680px] rounded-2xl px-3 sm:px-4 py-1.5 flex items-center justify-between gap-3">
+      <div className="glass-nav pointer-events-auto mx-auto max-sm:gap-1 max-w-[1680px] rounded-2xl px-3 sm:px-4 py-1.5 flex items-center justify-between gap-3">
         {/* Left: Kessler Ink Brand Mark (opens Orbital Intro showcase) */}
         <button
           type="button"
@@ -251,7 +251,7 @@ export function TopNavBar({
               <circle cx="23" cy="10" r="2" fill={DAYLIGHT.gold} />
             </svg>
           </div>
-          <div className="leading-tight">
+          <div className="hidden min-[390px]:block leading-tight">
             <span className="block font-display text-lg font-semibold tracking-tight text-[#0B1220]">
               Kessler
             </span>
@@ -264,7 +264,7 @@ export function TopNavBar({
         {/* Center: Primary navigation items (h >= 48px, shared active frosted glass pill) */}
         <nav
           aria-label="Primary"
-          className="hidden lg:flex items-center gap-0.5 xl:gap-1.5 rounded-2xl bg-[#FFFFFF]/80 p-1 border border-[#0B1220]/12"
+          className="hidden xl:flex items-center gap-0.5 2xl:gap-1.5 rounded-2xl bg-[#FFFFFF]/80 p-1 border border-[#0B1220]/12"
         >
           {PRIMARY_NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
@@ -276,7 +276,7 @@ export function TopNavBar({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => handleSelectTab(item.id)}
                 className={cn(
-                  'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-1.5 xl:gap-2 rounded-[14px] px-2.5 xl:px-4 text-sm xl:text-base whitespace-nowrap cursor-pointer',
+                  'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-1.5 2xl:gap-2 rounded-[14px] px-2.5 2xl:px-4 text-sm 2xl:text-base whitespace-nowrap cursor-pointer',
                   active ? 'text-[#0B1220] font-semibold' : 'text-[#3B4558] hover:text-[#0B1220]',
                 )}
               >
@@ -329,7 +329,7 @@ export function TopNavBar({
               data-active={moreActive ? 'true' : undefined}
               onClick={() => setMoreOpen((v) => !v)}
               className={cn(
-                'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-1.5 xl:gap-2 rounded-[14px] px-2.5 xl:px-4 text-sm xl:text-base whitespace-nowrap cursor-pointer',
+                'glass-control-item relative min-h-14 h-14 inline-flex items-center gap-1.5 2xl:gap-2 rounded-[14px] px-2.5 2xl:px-4 text-sm 2xl:text-base whitespace-nowrap cursor-pointer',
                 moreActive
                   ? 'glass-active-pill text-[#0B1220] font-semibold'
                   : moreOpen
@@ -606,11 +606,11 @@ export function TopNavBar({
             variant="default"
             onClick={() => setCommandPaletteOpen(true)}
             aria-label="Search objects and pages (Ctrl+K)"
-            className="gap-2 px-3 xl:px-4"
+            className="gap-2 px-3 2xl:px-4"
           >
             <Search className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
-            <span className="hidden sm:inline lg:hidden xl:inline">Search</span>
-            <kbd className="hidden xl:inline rounded border border-[#0B1220]/20 bg-[#F3F5F9] px-1.5 py-0.5 text-sm text-[#3B4558] tabular-nums">
+            <span className="hidden sm:inline 2xl:inline xl:hidden">Search</span>
+            <kbd className="hidden 2xl:inline rounded border border-[#0B1220]/20 bg-[#F3F5F9] px-1.5 py-0.5 text-sm text-[#3B4558] tabular-nums">
               Ctrl K
             </kbd>
           </Button>
@@ -618,13 +618,13 @@ export function TopNavBar({
           <Button
             size="md"
             variant="default"
-            className="lg:hidden gap-2 px-3.5"
+            className="xl:hidden gap-2 px-3.5"
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen((v) => !v)}
           >
             {mobileMenuOpen ? <X className="h-4 w-4" aria-hidden="true" /> : <Menu className="h-4 w-4" aria-hidden="true" />}
-            <span>{mobileMenuOpen ? 'Close' : 'Menu'}</span>
+            <span className="hidden min-[450px]:inline">{mobileMenuOpen ? 'Close' : 'Menu'}</span>
           </Button>
         </div>
       </div>
@@ -638,7 +638,7 @@ export function TopNavBar({
             animate={{ opacity: 1, y: 0 }}
             exit={prefersReduced ? undefined : { opacity: 0, y: -6 }}
             transition={{ duration: 0.18, ease: MOTION_EASE }}
-            className="lg:hidden glass-popover pointer-events-auto mx-auto mt-2 max-w-[1680px] rounded-2xl p-3 space-y-1.5"
+            className="xl:hidden glass-popover pointer-events-auto mx-auto mt-2 max-w-[1680px] rounded-2xl p-3 space-y-1.5"
           >
             {[...PRIMARY_NAV_ITEMS, ...MORE_NAV_ITEMS].map((item) => {
               const active = activeTab === item.id;

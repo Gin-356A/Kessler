@@ -144,6 +144,7 @@ export function ManeuversView() {
   const [isCheckingExpiry, setIsCheckingExpiry] = useState(false);
   const [isRescreeningSpacecraft, setIsRescreeningSpacecraft] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [expiredResultNotice, setExpiredResultNotice] = useState<string | null>(null);
   const [secondaryFilter, setSecondaryFilter] = useState<'all' | 'conflicts'>('all');
   const [showEnvelopeNotice, setShowEnvelopeNotice] = useState(false);
@@ -151,6 +152,7 @@ export function ManeuversView() {
   useEffect(() => {
     setExpiredResultNotice(null);
     setErrorMsg(null);
+    setPreviewError(null);
     if (!activeEvent) return;
     const validTarget =
       [activeEvent.object_a, activeEvent.object_b].find(
@@ -208,7 +210,12 @@ export function ManeuversView() {
         target_norad_id: noradId,
         maneuver_time_utc: burnIso,
         horizon_hours: horizonH,
-        delta_v: dv,
+        // Candidate summaries include GCRS as well. The simulator accepts one frame.
+        delta_v: {
+          radial_m_s: dv.radial_m_s,
+          along_track_m_s: dv.along_track_m_s,
+          cross_track_m_s: dv.cross_track_m_s,
+        },
         dynamics_model: dynamicsModel,
         evaluation_reference_time_utc: latestScreening?.summary.evaluation_reference_time_utc ?? null,
         output_step_seconds: 60,
@@ -216,9 +223,12 @@ export function ManeuversView() {
       if (generation !== selection.current) return;
       if (sim.dataset_id !== activeEvent?.dataset_id) throw new Error("Unexpected maneuver dataset. Rerun screening.");
       setLatestManeuverSimulation(sim);
-    } catch {
+    } catch (err) {
       if (generation !== selection.current) return;
-      setErrorMsg('Search finished. Trajectory preview unavailable for this burn.');
+      const detail = err instanceof KesslerApiError ? err.detail : err instanceof Error ? err.message : 'Simulation failed.';
+      const retry = err instanceof KesslerApiError && err.isRateLimited
+        ? ` (HTTP 429). Retry in ${err.retryAfterSeconds ?? 5}s.` : '';
+      setPreviewError(`Trajectory preview unavailable. ${detail}${retry}`);
     }
   };
 
@@ -239,7 +249,7 @@ export function ManeuversView() {
         return;
       }
       if (err.isRateLimited) {
-        setErrorMsg(`Maneuver capacity busy (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before trying again.`);
+        setErrorMsg(`${err.detail || 'Maneuver capacity busy'} (HTTP 429). Wait ${err.retryAfterSeconds ?? 5}s before trying again.`);
         return;
       }
       setErrorMsg(err.detail);
@@ -278,6 +288,7 @@ export function ManeuversView() {
       minDv < (requested?.min_delta_v_m_s ?? 0.05)) && !window.confirm(
       'Confirm mission approval for target ' + targetSepKm + ' km and ΔV ' + minDv + '–' + maxDv + ' m/s. Spacecraft limits are unverified.')) return;
     running.current = true;
+    setPreviewError(null);
     setErrorMsg(null);
     setExpiredResultNotice(null);
     const setPending = optimize ? setIsOptimizing : setIsAssessing;
@@ -300,6 +311,8 @@ export function ManeuversView() {
           return;
         }
         setLatestOptimization(opt);
+        setLatestManeuverAssessment(null);
+        setManeuverLink({ resultId: null, conjunctionEventId: null, datasetId: null });
         setLatestManeuverSimulation(null);
         const chosen = opt.selected_balanced ?? opt.selected_min_dv;
         if (chosen) {
@@ -313,7 +326,8 @@ export function ManeuversView() {
       }
       const res = await assessManeuver(payload);
       if (generation !== selection.current) return;
-      if (res.dataset_id !== activeEvent?.dataset_id) throw new Error("Unexpected maneuver dataset. Rerun screening.");
+      if (res.dataset_id !== activeEvent.dataset_id || res.conjunction_event_id !== activeEvent.event_id)
+        throw new Error("Unexpected maneuver encounter or dataset. Rerun screening.");
       if (!res.search_evidence && res.optimization_status === 'failed') {
         setErrorMsg('Assessment failed. ' + res.warnings.join(' '));
         return;
@@ -327,19 +341,15 @@ export function ManeuversView() {
         datasetId: res.dataset_id,
       });
       if (res.selected_delta_v && res.selected_burn_time_utc) {
-        setSimRadialInput(String(Number(res.selected_delta_v.radial_m_s.toFixed(3))));
-        setSimAlongTrackInput(String(Number(res.selected_delta_v.along_track_m_s.toFixed(3))));
-        setSimCrossTrackInput(String(Number(res.selected_delta_v.cross_track_m_s.toFixed(3))));
+        setSimRadialInput(String(res.selected_delta_v.radial_m_s));
+        setSimAlongTrackInput(String(res.selected_delta_v.along_track_m_s));
+        setSimCrossTrackInput(String(res.selected_delta_v.cross_track_m_s));
         await previewSimulation(
           activeEvent.event_id,
           targetNoradId,
           res.selected_burn_time_utc,
           previewHours(res.search_evidence?.assessment_end_utc, res.selected_burn_time_utc),
-          {
-            radial_m_s: res.selected_delta_v.radial_m_s,
-            along_track_m_s: res.selected_delta_v.along_track_m_s,
-            cross_track_m_s: res.selected_delta_v.cross_track_m_s,
-          },
+          res.selected_delta_v,
         );
       }
     } catch (err) {
@@ -368,6 +378,7 @@ export function ManeuversView() {
     setErrorMsg(null);
     setExpiredResultNotice(null);
     setIsSimulating(true);
+    setPreviewError(null);
     const generation = selection.current;
     try {
       const res = await simulateManeuver({
@@ -505,6 +516,10 @@ export function ManeuversView() {
         limit: 100,
       });
       if (generation !== selection.current) return;
+      if (res.summary.completeness !== 'complete') {
+        setErrorMsg(`Rescreen remains partial (${res.summary.fully_screened_pairs}/${res.summary.eligible_pairs} pairs). ${res.summary.warnings.join(' ')}`);
+        return;
+      }
       setLatestScreening(res);
       setDatasetIdentity(res.summary.dataset_id);
       const secId = secondaryObj?.norad_cat_id;
@@ -726,9 +741,6 @@ export function ManeuversView() {
               <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#0B1220]">
                 Avoidance trajectory laboratory
               </h1>
-              <p className="text-base text-[#3B4558]">
-                Compare baseline orbits against impulsive DOP853 avoidance burns. Exploratory decision support only; never approved for flight uplink.
-              </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               {latestManeuverAssessment && !latestOptimization ? (
@@ -758,7 +770,7 @@ export function ManeuversView() {
                 onClick={handleRunAssessment}
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
-                <span>{isAssessing ? 'Optimizing...' : 'Run assessment'}</span>
+                <span>{isAssessing ? 'Assessing...' : 'Run assessment'}</span>
               </Button>
             </div>
           </div>
@@ -860,7 +872,7 @@ export function ManeuversView() {
 
             <section className="p-5 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-lg font-semibold text-[#0B1220]">Search envelope</h2>
+                <h2 className="font-display text-lg font-semibold text-[#0B1220]">Maneuver Parameters</h2>
                 <div className="flex flex-wrap gap-1.5">
                   {presets.map(([s, e]) => (
                     <button
@@ -995,13 +1007,13 @@ export function ManeuversView() {
                   disabled={busy || nonDebrisCandidates.length === 0}
                   title={
                     nonDebrisCandidates.length === 0
-                      ? 'Bind a pair with at least one non-debris spacecraft to compute Pareto frontier'
+                      ? 'Bind a pair with at least one non-debris spacecraft to optimize a maneuver'
                       : 'Compute burn ΔV vs miss-distance trade space'
                   }
                   onClick={handleRunOptimize}
                 >
                   <SlidersHorizontal className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
-                  <span>{isOptimizing ? 'Computing Pareto frontier...' : 'Compute Pareto frontier'}</span>
+                  <span>{isOptimizing ? 'Optimizing maneuver...' : 'Optimize Maneuver'}</span>
                 </Button>
               </div>
 
@@ -1147,6 +1159,7 @@ export function ManeuversView() {
               <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-3.5 border-b border-[#0B1220]/12">
                 <div className="font-display text-lg font-semibold text-[#0B1220]">
                   Baseline vs maneuvered 3D orbit comparison
+                  {previewError && <p role="alert" className="text-sm text-[#C81E4B]">{previewError}</p>}
                 </div>
                 {latestManeuverSimulation ? (
                   <div className="text-sm">
@@ -1276,10 +1289,10 @@ export function ManeuversView() {
                 {status === 'partial_search' && <p>Incomplete search. Resource limit reached.</p>}
                 {latestManeuverAssessment && !latestOptimization && !latestManeuverAssessment.secondary_screening &&
                   latestManeuverAssessment.evaluated_finalist_outcomes.map(screen => (
-                    <p key={screen.candidate_id}>Finalist {screen.candidate_id.slice(0,8)} · {screen.final_status} · {screen.coverage.fully_assessed_objects} of {screen.coverage.eligible_objects} objects fully assessed</p>
+                    <p key={screen.candidate_id}>Finalist {screen.candidate_id.slice(0,8)} · {screen.final_status} · {screen.coverage.fully_assessed_objects} of {screen.coverage.eligible_objects} objects fully assessed ({screen.completeness}) · {screen.conflict_count} detected conflicts</p>
                   ))}
                 {result.warnings.map((w,i) => <p key={i} className="text-[#946200]">{w}</p>)}
-                {(latestOptimization || !latestManeuverAssessment?.secondary_screening) && <p>Secondary screening unverified. No global safety conclusion.</p>}
+                {(latestOptimization || !latestManeuverAssessment?.evaluated_finalist_outcomes.length) && <p>Secondary screening unverified. No global safety conclusion.</p>}
                 {['no_suitable_candidate','partial_search','failed'].includes(status) && <>
                   <h3 className="font-display text-lg font-semibold">Suggested Parameter Changes</h3>
                   <p>Propulsion and allowed directions are unverified. Keep mission separation limits in force.</p>
@@ -1380,6 +1393,8 @@ export function ManeuversView() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-3">
                       <h2 className="font-display text-xl font-semibold text-[#0B1220]">Assessment outcome</h2>
+                      {latestManeuverAssessment.selected_candidate?.post_maneuver_closest_approach.minimum_separation_km != null &&
+                        <span>{latestManeuverAssessment.selected_candidate.candidate_status} · Achieved {latestManeuverAssessment.selected_candidate.post_maneuver_closest_approach.minimum_separation_km.toFixed(3)} km</span>}
                       <Badge tone={latestManeuverAssessment.final_status === 'screened_candidate_meets_modeled_constraints' ? 'mint' : 'amber'}>
                         {latestManeuverAssessment.final_status}
                       </Badge>
@@ -1404,7 +1419,7 @@ export function ManeuversView() {
                         }}
                       >
                         <Bot className="h-4 w-4 text-[#0B1220]" aria-hidden="true" />
-                        <span>Ask Flight Director</span>
+                        <span>Ask Kessler Intelligence</span>
                       </Button>
                       <Button
                         size="sm"
@@ -1608,7 +1623,7 @@ export function ManeuversView() {
                   </div>
                 </div>
                 <p className="text-base text-[#3B4558] leading-relaxed">
-                  Configured search envelope spans <strong className="text-[#0B1220]">{minDv}–{maxDv} m/s</strong> ({dynamicsModel === 'central_plus_j2' ? 'Central + J2' : 'Central only'}) targeting <strong className="text-[#0B1220]">{targetSepKm} km</strong> over a {evalHorizonHours} hour evaluation horizon. Click Run assessment above or test a single burn impulse in 3D.
+                  Maneuver parameters span <strong className="text-[#0B1220]">{minDv}–{maxDv} m/s</strong> ({dynamicsModel === 'central_plus_j2' ? 'Central + J2' : 'Central only'}) targeting <strong className="text-[#0B1220]">{targetSepKm} km</strong> over a {evalHorizonHours} hour evaluation horizon. Click Run assessment above or test a single burn impulse in 3D.
                 </p>
               </section>
             )}

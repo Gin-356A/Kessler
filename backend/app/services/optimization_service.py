@@ -1200,8 +1200,13 @@ def optimize_avoidance_maneuver(
                 finalist_ids.append(p_entry.candidate_id)
 
         finalists = tuple(reconstructions_by_id[cid] for cid in finalist_ids if cid in reconstructions_by_id)
-        for f_rec in finalists:
-            _register_finalist_reconstruction(f_rec)
+        try:
+            for f_rec in finalists:
+                _register_finalist_reconstruction(f_rec)
+        except BaseException:
+            for f_rec in finalists:
+                release_finalist_reconstruction(f_rec)
+            raise
 
         if time.monotonic() - t_wall0 >= eff_wall_limit or _total_work_used() >= eff_num_budget:
             budget_exhausted = True

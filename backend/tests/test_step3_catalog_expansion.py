@@ -215,3 +215,41 @@ def test_dataset_cache_token_changes_with_catalog_config(monkeypatch, tmp_path):
     assert tok1 is not None and tok2 is not None and tok3 is not None
     assert tok1 != tok2
     assert tok2 != tok3
+
+
+def test_predicted_decay_backfills_catalog_and_keeps_explicit_imports(monkeypatch):
+    from app.services import collision_service, import_service
+
+    monkeypatch.setattr(config, "CATALOG_MAX_OBJECTS", 3)
+    cat = SatelliteCategory
+    bad = _make_rec(48554, cat.STARLINK, epoch="2026-11-19T14:27:04.000896")
+    bad.retrieved_at = datetime(2026, 12, 14, 12, 15, 41, tzinfo=timezone.utc)
+    bad.raw_omm.update(
+        MEAN_MOTION=15.82446505, ECCENTRICITY=.00019651, INCLINATION=53.1588,
+        RA_OF_ASC_NODE=13.6637, ARG_OF_PERICENTER=51.8824, MEAN_ANOMALY=308.2376,
+        BSTAR=.0029829482, MEAN_MOTION_DOT=.00685232,
+    )
+    target = _make_rec(47379, cat.STARLINK)
+    pools = {
+        cat.ISS: [_make_rec(25544, cat.ISS)],
+        cat.STARLINK: [bad, target],
+        cat.DEBRIS: [_make_rec(30000, cat.DEBRIS), target],
+    }
+    selected, warnings = satellite_service.select_deterministic_catalog(pools)
+    assert any("48554" in w and "decay" in w for w in warnings)
+    assert selected[cat.STARLINK] == [target]
+    assert [r.norad_cat_id for r in selected[cat.DEBRIS]] == [30000]
+
+    # Explicit imports remain accountable even if unsuitable as representatives.
+    import_service.overlay(selected, [
+        r.model_copy(update={"imported": True})
+        for r in (target, bad, _make_rec(57197, cat.PAYLOAD))
+    ])
+    records, pairs, available, *_ = collision_service._select_objects_and_pairs(
+        collision_service.ScreeningMode.SINGLE_VS_ALL, selected, {}, {}, 47379, None,
+    )
+    assert available == len(records) == 5
+    assert len(pairs) == 4
+    assert {(records[a].norad_cat_id, records[b].norad_cat_id) for a, b in pairs} == {
+        (25544, 47379), (30000, 47379), (47379, 48554), (47379, 57197),
+    }

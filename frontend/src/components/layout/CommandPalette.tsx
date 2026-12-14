@@ -11,7 +11,7 @@ const PAGE_ACTIONS: Array<{ tab: DashboardTab; label: string; description: strin
   { tab: 'earth-orbit', label: 'Orbital Picture', description: 'Daylight Earth with tracked constellations' },
   { tab: 'conjunctions', label: 'Conjunctions', description: 'Close-approach timeline, encounter scrubber and risk' },
   { tab: 'maneuvers', label: 'Maneuvers', description: 'Baseline vs maneuvered trajectory laboratory' },
-  { tab: 'flight-director', label: 'Flight Director', description: 'Verified physics facts and handbook briefings' },
+  { tab: 'flight-director', label: 'Kessler Intelligence', description: 'Verified physics facts and handbook briefings' },
   { tab: 'reports', label: 'Reports', description: 'Printable black-on-white analysis dossier' },
   { tab: 'analytics', label: 'Analytics', description: 'Orbital altitude distributions and element age' },
 ];

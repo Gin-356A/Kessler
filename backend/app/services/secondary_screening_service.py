@@ -150,7 +150,7 @@ def _acquire_screening_permit(temp_bytes: int) -> None:
     deadline = time.monotonic() + timeout
 
     with _sec_lock:
-        _purge_expired_public_results_locked(datetime.now(timezone.utc))
+        expired = _purge_expired_public_results_locked(datetime.now(timezone.utc))
         retained_bytes = (
             sum(v[2] for v in _sec_cache.values())
             + sum(v[3] for v in _catalog_coarse_cache.values())
@@ -164,6 +164,7 @@ def _acquire_screening_permit(temp_bytes: int) -> None:
                 _, evicted_s = _sec_cache.popitem(last=False)
                 retained_bytes -= evicted_s[2]
 
+    _release_dependent_reconstructions(expired)
     with _adm_cv:
         if _shutdown_flag.is_set():
             raise maneuver_service.ManeuverOverloadError("Secondary screening service is shutting down.")
@@ -987,7 +988,8 @@ def screen_finalist_secondary_conjunctions(
             duration_hours=canon_dur / 3600.0,
             step_seconds=step_sec,
         )
-        if obs_start < burn_t < obs_end and burn_t not in base_coarse:
+        inserted_burn = obs_start < burn_t < obs_end and burn_t not in base_coarse
+        if inserted_burn:
             coarse_times = sorted(set(base_coarse) | {burn_t})
         else:
             coarse_times = list(base_coarse)
@@ -1039,6 +1041,8 @@ def screen_finalist_secondary_conjunctions(
                 obs_start,
                 obs_end,
                 step_sec,
+                # An off-grid burn adds a propagation sample specific to this finalist.
+                burn_t if inserted_burn else None,
             )
             with _sec_lock:
                 c_cached = _catalog_coarse_cache.get(chunk_key)
@@ -1133,6 +1137,7 @@ def screen_finalist_secondary_conjunctions(
                     prop_evals,
                 )
                 total_unresolved_ints += n_unres + m_unres
+                total_invalid_ints += n_inv + m_inv
                 obj_complete = (n_unres + m_unres + n_inv + m_inv) == 0 and bool(c_valid[local_i].all())
                 if obj_complete:
                     fully_assessed += 1
@@ -1189,6 +1194,7 @@ def screen_finalist_secondary_conjunctions(
 
         is_incomplete = (
             budget_hit
+            or partially_assessed > 0
             or horizon_incomplete
             or unexamined > 0
             or total_unresolved_ints > 0
@@ -1603,7 +1609,13 @@ def assess_maneuver_end_to_end(
                 target_original_separation_km=request.target_separation_km,
                 max_wall_clock_seconds=min(config.SECONDARY_MAX_WALL_CLOCK_SECONDS, rem_sec),
             )
-            scr_res = screen_finalist_secondary_conjunctions(sec_req)
+            try:
+                scr_res = screen_finalist_secondary_conjunctions(sec_req)
+            except BaseException:
+                # No public result will own this search's evidence and snapshot leases.
+                for finalist in opt_res.finalist_reconstructions:
+                    optimization_service.release_finalist_reconstruction(finalist)
+                raise
             evaluated_screens.append(scr_res)
             if scr_res.final_status == FinalAssessmentStatus.SCREENED_CANDIDATE_MEETS_MODELED_CONSTRAINTS:
                 c_obj = cand_by_id.get(f_rec.candidate_id)

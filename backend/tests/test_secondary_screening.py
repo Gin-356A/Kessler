@@ -508,6 +508,75 @@ class TestPhase4DClosureRegressions:
         assert sec_res.effective_target_original_separation_km == 3.0
         assert sec_res.effective_detection_threshold_km >= 3.0
 
+    def test_off_grid_finalists_and_rejected_assessment_release(self, monkeypatch):
+        from app import config
+
+        scr, ev, prop, _ = _setup_synthetic_catalog_encounter()
+        monkeypatch.setattr(config, "SECONDARY_COARSE_STEP_SECONDS", 73)
+        # Keep two distinct off-grid epochs on the frontier, independent of
+        # the optimizer's sampling order and tie breaking.
+        from app.models.maneuver import ManeuverDeltaVInput
+        specs = [
+            (BASE_TIME + timedelta(seconds=t), ManeuverDeltaVInput(
+                radial_m_s=0, along_track_m_s=-dv, cross_track_m_s=0), "-T", dv)
+            for t, dv in ((600, 2.75), (601, 4.0))
+        ]
+        monkeypatch.setattr(optimization_service, "_generate_stratified_candidates",
+                            lambda *args, **kwargs: (specs, []))
+        req = FinalManeuverAssessmentRequest(
+            conjunction_event_id=ev.event_id, dataset_id=ev.dataset_id,
+            target_norad_id=25544, secondary_norad_id=34454,
+            burn_window_start_utc=BASE_TIME, burn_window_end_utc=BASE_TIME + timedelta(minutes=20),
+            evaluation_horizon_hours=4, min_delta_v_m_s=0.5, max_delta_v_m_s=5,
+            target_separation_km=3, max_candidates=2,
+        )
+        sec = secondary_screening_service
+
+        def assess():
+            return sec.assess_maneuver_end_to_end(req, ev, scr.summary.completeness, BASE_TIME,
+                                                  stop_on_first_acceptable=False)
+
+        def assert_released():
+            assert optimization_service.get_reconstruction_stats()["retained_reconstructions"] == 0
+            assert collision_service.get_catalog_snapshot_stats()["active_snapshot_leases"] == 0
+            assert collision_service.get_trusted_evidence_stats()["active_leases"] == 0
+            assert sec.get_secondary_resource_stats()["active_temp_bytes"] == 0
+            assert maneuver_service.get_concurrency_stats()["active_integrations"] == 0
+
+        with patch.object(orbit_service, "propagate_batch", side_effect=prop):
+            failure = maneuver_service.ManeuverOverloadError("busy")
+            register = optimization_service._register_finalist_reconstruction
+            registered = []
+
+            def reject_second(rec):
+                if registered:
+                    raise failure
+                register(rec)
+                registered.append(rec)
+
+            with patch.object(optimization_service, "_register_finalist_reconstruction", reject_second):
+                with pytest.raises(maneuver_service.ManeuverOverloadError):
+                    assess()
+            assert_released()
+            with patch.object(sec, "_acquire_screening_permit", side_effect=failure):
+                with pytest.raises(maneuver_service.ManeuverOverloadError):
+                    assess()
+            assert_released()
+            result = assess()
+            burns = {f.burn_time_utc for f in result.evaluated_finalist_outcomes}
+            assert burns == {spec[0] for spec in specs}
+            assert {key[-1] for key in sec._catalog_coarse_cache} == burns
+            for outcome in result.evaluated_finalist_outcomes:
+                assert outcome.completeness == ScreeningCompleteness.COMPLETE
+                assert outcome.coverage.eligible_objects == outcome.coverage.fully_assessed_objects
+                assert outcome.dataset_id == ev.dataset_id
+            envelope = sec._public_results[result.result_id]
+            sec._public_results[result.result_id] = envelope.model_copy(update={"expires_at_utc": BASE_TIME})
+            sec._acquire_screening_permit(1024)
+            sec._release_screening_permit(1024)
+            assert result.result_id not in sec._public_results
+            assert_released()
+
     def test_truncation_ambiguity_and_positive_alternative_selection(self):
         scr, ev, patched_prop, _ = _setup_synthetic_catalog_encounter(orig_sep_km=1.0, worsen_44713=True)
         req = OptimizationRequest(
@@ -546,6 +615,18 @@ class TestPhase4DClosureRegressions:
             assert trunc_res.truncated_secondary_encounters == trunc_res.total_secondary_encounters_detected - 1
             assert len(trunc_res.secondary_encounters) == 1
 
+        # The truncation fixture puts 44713 only 3 km away and can conflict
+        # with the second burn too. Isolate the scripted first-only conflict.
+        secondary_screening_service.clear_secondary_screening_cache()
+
+        def isolated_alt_prop(records, timestamps):
+            batch = patched_prop(records, timestamps)
+            for i, rec in enumerate(records):
+                if rec.norad_cat_id == 44713:
+                    batch.positions_km[i] = [70000.0, 0.0, 0.0]
+                    batch.velocities_km_s[i] = 0.0
+            return batch
+
         orig_screen = secondary_screening_service.screen_finalist_secondary_conjunctions
         call_counter = {"n": 0}
 
@@ -576,7 +657,7 @@ class TestPhase4DClosureRegressions:
             max_candidates=12,
             max_finalists_to_screen=3,
         )
-        with patch.object(orbit_service, "propagate_batch", side_effect=patched_prop):
+        with patch.object(orbit_service, "propagate_batch", side_effect=isolated_alt_prop):
             with patch.object(
                 secondary_screening_service,
                 "screen_finalist_secondary_conjunctions",

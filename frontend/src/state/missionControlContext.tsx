@@ -570,7 +570,10 @@ export function MissionControlProvider({ children }: { children: React.ReactNode
       setDatasetIdentity,
       conjunctionContext,
       setConjunctionContext,
-      maneuverLink,
+      maneuverLink: conjunctionContext.eventId && (
+        maneuverLink.conjunctionEventId !== conjunctionContext.eventId ||
+        maneuverLink.datasetId !== conjunctionContext.datasetId
+      ) ? { resultId: null, conjunctionEventId: null, datasetId: null } : maneuverLink,
       setManeuverLink,
       flightDirectorContext,
       setFlightDirectorContext,

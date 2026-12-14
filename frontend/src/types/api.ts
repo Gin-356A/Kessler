@@ -802,6 +802,7 @@ export interface PublicManeuverSimulateRequest {
 }
 
 export interface ManeuverSimulationResult {
+  dynamics?: { dynamics_model: PublicManeuverOptimizeRequest['dynamics_model'] };
   simulation_id: string;
   context_id: string;
   dataset_id: string;

@@ -376,7 +376,7 @@ export function TelemetrySidebar({
               }}
               className="flex-1"
             >
-              Ask Flight Director
+              Ask Kessler Intelligence
             </Button>
           </div>
         </section>

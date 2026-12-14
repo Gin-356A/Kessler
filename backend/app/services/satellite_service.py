@@ -26,11 +26,14 @@ import threading
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
 import httpx
+import numpy as np
+from sgp4.api import jday
 from skyfield.api import EarthSatellite, load as sf_load
 
 from app import config
@@ -1187,6 +1190,24 @@ def _catalog_selection_token_suffix() -> Tuple[Any, ...]:
     )
 
 
+@lru_cache(maxsize=4096)
+def _predicts_decay(omm: str, retrieved_at: datetime) -> bool:
+    """Check the first day of a catalog snapshot, independent of any screen request."""
+    try:
+        model = EarthSatellite.from_omm(_get_timescale(), json.loads(omm)).model
+    except (KeyError, TypeError, ValueError):
+        # Construction failures are handled by OMM validation and propagation.
+        return False
+    t = retrieved_at.astimezone(timezone.utc)
+    jd, fraction = jday(t.year, t.month, t.day, t.hour, t.minute, t.second)
+    # Sample every five minutes. Only explicit SGP4 decay (code 6) disqualifies
+    # a representative record. Other errors still count against coverage.
+    offsets = fraction + np.arange(0, 1441, 5) / 1440
+    days = np.floor(offsets)
+    errors, _, _ = model.sgp4_array(jd + days, offsets - days)
+    return bool(np.any(errors == 6))
+
+
 def select_deterministic_catalog(
     records_by_cat: Dict[SatelliteCategory, List[SatelliteRecord]],
 ) -> Tuple[Dict[SatelliteCategory, List[SatelliteRecord]], List[str]]:
@@ -1228,35 +1249,36 @@ def select_deterministic_catalog(
 
     sl_cap = _effective_starlink_sample_size()
     deb_cap = int(config.DEBRIS_SAMPLE_SIZE)
-    iss_sel = pools[SatelliteCategory.ISS]
-    sl_pool = pools[SatelliteCategory.STARLINK][:sl_cap]
-    deb_pool = pools[SatelliteCategory.DEBRIS][:deb_cap] if deb_cap > 0 else pools[SatelliteCategory.DEBRIS]
 
+    def representatives(cat: SatelliteCategory, cap: int) -> List[SatelliteRecord]:
+        result = []
+        for rec in pools[cat]:
+            if len(result) >= cap:
+                break
+            if not rec.imported and _predicts_decay(json.dumps(rec.raw_omm, sort_keys=True), rec.retrieved_at):
+                warnings.append(
+                    f"Excluded NORAD {rec.norad_cat_id} from representative catalog: "
+                    "SGP4 predicts decay within 24 hours of element retrieval."
+                )
+                continue
+            result.append(rec)
+        return result
+
+    iss_sel = pools[SatelliteCategory.ISS]
     if max_objects > 0:
         iss_sel = iss_sel[:max_objects]
-        remaining = max(0, max_objects - len(iss_sel))
-        # Nested allocation: Starlink up to min(sl_cap, remaining), Debris takes remaining,
-        # redistributing any unused Starlink quota to Debris (and vice versa if Debris is short).
-        sl_take = min(len(sl_pool), remaining)
-        deb_take = min(len(deb_pool), remaining - sl_take)
-        leftover = remaining - sl_take - deb_take
-        if leftover > 0 and sl_take < len(sl_pool):
-            extra_sl = min(leftover, len(sl_pool) - sl_take)
-            sl_take += extra_sl
-            leftover -= extra_sl
-        if leftover > 0 and deb_take < len(deb_pool):
-            extra_deb = min(leftover, len(deb_pool) - deb_take)
-            deb_take += extra_deb
-        sl_sel = sl_pool[:sl_take]
-        deb_sel = deb_pool[:deb_take]
-        actual_total = len(iss_sel) + len(sl_sel) + len(deb_sel)
-        if actual_total < max_objects:
-            warnings.append(
-                f"Requested catalog size {max_objects}, but only {actual_total} valid unique objects were available."
-            )
-    else:
-        sl_sel = sl_pool
-        deb_sel = deb_pool
+        sl_cap = min(sl_cap, max_objects - len(iss_sel))
+    sl_sel = representatives(SatelliteCategory.STARLINK, sl_cap)
+    deb_cap = deb_cap or len(pools[SatelliteCategory.DEBRIS])
+    if max_objects > 0:
+        deb_cap = min(deb_cap, max_objects - len(iss_sel) - len(sl_sel))
+    deb_sel = representatives(SatelliteCategory.DEBRIS, deb_cap)
+
+    actual_total = len(iss_sel) + len(sl_sel) + len(deb_sel)
+    if actual_total < max_objects:
+        warnings.append(
+            f'Requested catalog size {max_objects}, but only {actual_total} valid unique objects were available.'
+        )
 
     return {
         SatelliteCategory.ISS: iss_sel,

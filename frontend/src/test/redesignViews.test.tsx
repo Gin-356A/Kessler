@@ -1,3 +1,4 @@
+import { retrieveKnowledgeEvidence } from '@/api/endpoints';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MotionConfig } from 'framer-motion';
 import type { ReactNode } from 'react';
@@ -217,7 +218,7 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByText('Orbital Picture')).toBeInTheDocument();
     expect(screen.getByText('Conjunctions')).toBeInTheDocument();
     expect(screen.getByText('Maneuvers')).toBeInTheDocument();
-    expect(screen.getByText('Flight Director')).toBeInTheDocument();
+    expect(screen.getByText('Kessler Intelligence')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /More/i })).toBeInTheDocument();
     expect(screen.getByText('Kessler 0.2.0')).toBeInTheDocument();
     expect(
@@ -237,7 +238,7 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByRole('link', { name: 'Sources' })).toHaveAttribute('href', 'https://celestrak.org/');
     expect(screen.getByRole('link', { name: 'API docs' })).toHaveAttribute('href', expect.stringMatching(/\/docs$/));
     expect(screen.getByRole('button', { name: 'Intro' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Kessler/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Kessler orbital story and animation' })).toBeInTheDocument();
     const stillToggle = screen.getByRole('button', { name: /Landing: still version/i });
     expect(stillToggle).toBeInTheDocument();
     expect(stillToggle).toHaveAttribute('aria-pressed', 'false');
@@ -395,7 +396,7 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByText('Unavailable (GP omits covariance)')).toBeInTheDocument();
   });
 
-  it('supports Flight Director operational readiness, Handbook RAG search, and grounded answers', async () => {
+  it('supports Kessler Intelligence operational readiness, Handbook RAG search, and grounded answers', async () => {
     const ragResponse: KnowledgeRetrievalResponse = {
       evidence_contract_version: '1.0.0',
       original_query: 'covariance',
@@ -535,16 +536,11 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.getByText('ready (600 tracked)')).toBeInTheDocument();
     expect(screen.getByText('AI: llama3.2')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Handbook search' }));
-    const kbInput = screen.getByLabelText('Search knowledge base');
-    fireEvent.change(kbInput, { target: { value: 'covariance' } });
-    fireEvent.submit(kbInput.closest('form')!);
-
-    await waitFor(() => {
-      expect(screen.getByText(/NASA CARA Best Practices/)).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Mission bindings' }));
+    expect(screen.getByRole('heading', { name: 'Kessler Intelligence Console' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Handbook search' })).toBeNull();
+    const evidence = await retrieveKnowledgeEvidence({ query: 'covariance', top_k: 5, mode: 'lexical_only' });
+    expect(evidence.evidence_items[0]!.citation.doc_title).toBe('NASA CARA Best Practices');
+    aiChatResponse.resolved_citations = [evidence.evidence_items[0]!.citation];
     fireEvent.click(
       screen.getByRole('button', {
         name: /Summarize the current orbital state and data freshness/i,
@@ -554,6 +550,49 @@ describe('Kessler product-wide redesign verification', () => {
     await waitFor(() => {
       expect(screen.getByText('ISS (ZARYA) orbits at 418.2 km altitude with fresh OMM elements.')).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByText('NASA handbook references (1)').closest('summary')!);
+    await waitFor(() => expect(screen.getByText(/NASA CARA Best Practices/)).toBeVisible());
+  });
+
+  it('retries partial rescreens and assesses with the complete event and dataset', async () => {
+    const partial: CollisionScreenResponse = {
+      ...SAMPLE_SCREENING,
+      summary: { ...SAMPLE_SCREENING.summary, completeness: 'partial', eligible_pairs: 2001, fully_screened_pairs: 2000 },
+    };
+    const complete = {
+      summary: { ...partial.summary, dataset_id: 'new-dataset', completeness: 'complete', fully_screened_pairs: 2001 },
+      events: [{ ...partial.events[0]!, event_id: 'new-event', dataset_id: 'new-dataset' }],
+    };
+    const queries: URLSearchParams[] = [];
+    const requests: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/collisions/screen?')) {
+        queries.push(new URL(url, 'http://localhost').searchParams);
+        return new Response(JSON.stringify(queries.length === 1 ? partial : complete));
+      }
+      if (url === '/api/maneuvers/assess') {
+        requests.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ detail: 'Manual optimization already running.' }), { status: 429 });
+      }
+      return new Response('{}', { status: 404 });
+    }));
+    function Harness() {
+      const ctx = useMissionControl();
+      return <><button onClick={() => ctx.setLatestScreening(partial)}>Seed partial</button><ManeuversView /></>;
+    }
+    renderWithProvider(<Harness />);
+    fireEvent.click(screen.getByText('Seed partial'));
+    fireEvent.click(await screen.findByText('Rescreen Complete (6 h)'));
+    await screen.findAllByText(/Rescreen remains partial/);
+    fireEvent.click(screen.getByText('Rescreen Complete (6 h)'));
+    await waitFor(() => expect(screen.queryByText(/Incomplete parent screening/)).toBeNull());
+    expect(Object.fromEntries(queries[1]!)).toMatchObject({
+      mode: 'single_vs_all', target_norad_id: '25544', horizon_hours: '6',
+      threshold_km: '25', coarse_step_seconds: '60', limit: '100',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run assessment' }));
+    await screen.findAllByText(/Manual optimization already running/);
+    expect(requests).toEqual([expect.objectContaining({ conjunction_event_id: 'new-event', dataset_id: 'new-dataset' })]);
   });
 
   it('binds the selected satellite pair and offers rescreening after snapshot expiry', async () => {
@@ -583,7 +622,7 @@ describe('Kessler product-wide redesign verification', () => {
     fireEvent.click(screen.getByText('Load pair'));
     fireEvent.click((await screen.findAllByRole('button', { name: 'Plan maneuver' }))[0]!);
     fireEvent.click(screen.getByText('Refresh catalog'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Compute Pareto frontier' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Optimize Maneuver' }));
     await waitFor(() => expect(sent).toEqual([expect.objectContaining({
       dataset_id: event.dataset_id, conjunction_event_id: event.event_id,
       target_norad_id: event.object_a.norad_cat_id, secondary_norad_id: event.object_b.norad_cat_id,
@@ -808,13 +847,30 @@ describe('Kessler product-wide redesign verification', () => {
       scientific_limitations: [],
     };
 
+    const previews: Record<string, unknown>[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation((url: string) => {
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/maneuvers/optimize') {
+          return Promise.resolve(new Response(JSON.stringify({
+            dataset_id: assessmentResp.dataset_id, selected_balanced: assessmentResp.selected_candidate,
+            all_candidates: [assessmentResp.selected_candidate], status: 'suitable_candidates_found',
+            warnings: [], candidates_evaluated: 1, candidates_suitable: 1,
+            search_evidence: {
+              requested: JSON.parse(String(init?.body)), dynamics: 'central_plus_j2', demonstration: true,
+              assessment_end_utc: '2026-12-03T22:15:00Z', candidate_limit: 48, burn_times_tested: 1,
+              omitted_dimensions: [], outcomes: { suitable_target_met: 1 }, freshness: ['fresh', 'fresh'],
+            },
+          })));
+        }
         if (url === '/api/maneuvers/assess') {
           return Promise.resolve(new Response(JSON.stringify(assessmentResp), { status: 200 }));
         }
         if (url === '/api/maneuvers/simulate') {
+          previews.push(JSON.parse(String(init?.body)));
+          if (previews.length === 2) {
+            return Promise.resolve(new Response(JSON.stringify({ detail: 'Burn window expired.' }), { status: 422 }));
+          }
           return Promise.resolve(new Response(JSON.stringify(simResp), { status: 200 }));
         }
         return Promise.resolve(new Response(JSON.stringify({ detail: 'Optional offline' }), { status: 404 }));
@@ -854,6 +910,17 @@ describe('Kessler product-wide redesign verification', () => {
     await waitFor(() => {
       expect(screen.getByText(/Maneuver Verification Envelope/i)).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Optimize Maneuver' }));
+    await screen.findByText(/Trajectory preview unavailable.*Burn window expired/);
+    expect(screen.getByText(/Unscreened optimization/)).toBeInTheDocument();
+    expect(screen.queryByText('Assessment outcome')).toBeNull();
+    expect(previews).toHaveLength(2);
+    expect(previews[1]).toMatchObject({
+      dataset_id: assessmentResp.dataset_id, conjunction_event_id: assessmentResp.conjunction_event_id,
+      maneuver_time_utc: assessmentResp.selected_candidate!.burn_time_utc, horizon_hours: 5,
+      dynamics_model: 'central_plus_j2',
+    });
+    expect(previews[1]!.delta_v).toEqual({ radial_m_s: 0, along_track_m_s: 0.45, cross_track_m_s: 0 });
   });
 
   it('renders Earth Globe cockpit and dedicated Analytics orbital regime workspace', async () => {
@@ -1029,10 +1096,15 @@ describe('Kessler product-wide redesign verification', () => {
             onClick={() => {
               ctx.setLatestScreening(SAMPLE_SCREENING);
               ctx.setLatestManeuverAssessment(dossierAssessment);
+              ctx.setManeuverLink({ resultId: dossierAssessment.result_id,
+                conjunctionEventId: dossierAssessment.conjunction_event_id, datasetId: dossierAssessment.dataset_id });
             }}
           >
             Populate Dossier
           </button>
+          <button onClick={() => ctx.setConjunctionContext({ ...ctx.conjunctionContext,
+            eventId: 'other-encounter', datasetId: dossierAssessment.dataset_id })}>Switch encounter</button>
+          <span>{ctx.maneuverLink.resultId ?? 'No bound study'}</span>
           <ReportsView summary={SAMPLE_SUMMARY} />
         </>
       );
@@ -1049,6 +1121,10 @@ describe('Kessler product-wide redesign verification', () => {
     fireEvent.click(screen.getByRole('button', { name: /Print dossier/i }));
     expect(printSpy).toHaveBeenCalledTimes(1);
     printSpy.mockRestore();
+    expect(screen.getByText(dossierAssessment.result_id)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Switch encounter'));
+    expect(screen.getByText('No bound study')).toBeInTheDocument();
+    expect(screen.queryByText(/Maneuver dataset/)).toBeNull();
   });
 
   it('supports CommandPalette keyboard toggle (Ctrl+K), NORAD search, and navigation', () => {
@@ -1171,7 +1247,7 @@ describe('Kessler product-wide redesign verification', () => {
     fireEvent.change(screen.getByLabelText('Max candidates'), { target: { value: '8' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply and Rerun' }));
     expect(screen.getByLabelText('Max candidates')).toHaveValue(16);
-    expect(screen.getByRole('button', { name: /Optimizing/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Assessing/i })).toBeDisabled();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Run assessment' })).toBeEnabled());
     const runs = vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/maneuvers/assess');
     expect(runs).toHaveLength(1);
@@ -1559,7 +1635,7 @@ describe('Kessler product-wide redesign verification', () => {
     });
   });
 
-  it('hides ClockControlsBar until an object is selected, shows control hints when selected, and keeps shared glass styling on FlightDirector rail tabs', () => {
+  it('hides ClockControlsBar until an object is selected, shows control hints when selected, and keeps mission binding controls accessible', () => {
     function ClockAndFlightHarness() {
       const ctx = useMissionControl();
       return (
@@ -1631,16 +1707,19 @@ describe('Kessler product-wide redesign verification', () => {
     expect(screen.queryByRole('button', { name: 'Fixed demo' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Playback' })).not.toBeInTheDocument();
 
-    const bindingsTab = screen.getByRole('tab', { name: 'Mission bindings' });
-    const handbookTab = screen.getByRole('tab', { name: 'Handbook search' });
-    expect(bindingsTab).toHaveClass('glass-active-pill');
-    expect(handbookTab).not.toHaveClass('glass-active-pill');
-
-    fireEvent.click(handbookTab);
-    expect(handbookTab).toHaveClass('glass-active-pill');
+    expect(screen.getByRole('heading', { name: 'Mission bindings' })).toBeVisible();
+    expect(screen.queryByRole('tab', { name: 'Handbook search' })).toBeNull();
+    for (const name of [/Include NASA handbook excerpts/, /Include AI summary/]) {
+      const control = screen.getByRole('checkbox', { name });
+      expect(control).toBeChecked();
+      fireEvent.click(control);
+      expect(control).not.toBeChecked();
+      fireEvent.click(control);
+      expect(control).toBeChecked();
+    }
     expect(screen.getByRole('button', { name: 'Reset' })).toHaveAttribute(
       'title',
-      'Start a Flight Director query before resetting session context',
+      'Start a Kessler Intelligence query before resetting session context',
     );
   });
 

@@ -438,12 +438,12 @@ describe('Airglow redesign interactive features', () => {
     expect(screen.getByTestId('nav-active-tab')).toHaveTextContent('earth-orbit');
     expect(screen.getByTestId('landing-ref-readout')).toHaveTextContent('0.65');
 
-    fireEvent.click(screen.getByRole('button', { name: /Kessler/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Kessler orbital story and animation' }));
     expect(screen.getByTestId('nav-active-tab')).toHaveTextContent('landing');
     expect(screen.getByTestId('landing-ref-readout')).toHaveTextContent('0');
   });
 
-  it('shows a real waiting progress status indicator while Flight Director awaits a backend response', async () => {
+  it('shows a real waiting progress status indicator while Kessler Intelligence awaits a backend response', async () => {
     let resolveChat!: (res: Response) => void;
     const pendingChatPromise = new Promise<Response>((resolve) => {
       resolveChat = resolve;
@@ -624,7 +624,7 @@ describe('Airglow redesign interactive features', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Run assessment' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Compute Pareto frontier' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Optimize Maneuver' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Simulate trajectory in 3D' })).toBeDisabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Switch to maneuverable pair' }));
@@ -633,7 +633,7 @@ describe('Airglow redesign interactive features', () => {
       expect(screen.queryByText('Debris-on-debris pair — burns unavailable')).not.toBeInTheDocument();
     });
     expect(screen.getByRole('button', { name: 'Run assessment' })).not.toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Compute Pareto frontier' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Optimize Maneuver' })).not.toBeDisabled();
     expect(screen.getByRole('button', { name: 'Simulate trajectory in 3D' })).not.toBeDisabled();
   });
 
