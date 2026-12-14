@@ -1414,6 +1414,7 @@ export interface SentinelEncounterSummary {
 
 export interface SentinelStatusResponse {
   sentinel_enabled: boolean;
+  public_access_mode?: boolean;
   worker_state: SentinelWorkerState;
   worker_health: string;
   monitoring_enabled: boolean;

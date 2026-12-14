@@ -90,6 +90,7 @@ class SentinelConfigUpdateRequest(BaseModel):
 
 class SentinelStatusResponse(BaseModel):
     sentinel_enabled: bool
+    public_access_mode: bool = False
     worker_state: SentinelWorkerState
     worker_health: str
     monitoring_enabled: bool

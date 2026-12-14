@@ -679,6 +679,7 @@ def get_status() -> SentinelStatusResponse:
         effective_screened = len(base) + extra
         return SentinelStatusResponse(
             sentinel_enabled=config.SENTINEL_ENABLED,
+            public_access_mode=bool(config.KESSLER_PUBLIC_ACCESS_MODE and not config.KESSLER_REQUIRE_AUTH),
             worker_state=_worker_state,
             worker_health=health,
             monitoring_enabled=enabled,

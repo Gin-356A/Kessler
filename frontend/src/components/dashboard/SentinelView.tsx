@@ -20,6 +20,8 @@ import {
 import {
   acknowledgeSentinelAlert,
   addSentinelWatchlist,
+  assessConjunctionRisk,
+  fetchCollisionScreen,
   importSentinelObject,
   removeSentinelImport,
   removeSentinelWatchlist,
@@ -32,6 +34,7 @@ import {
   updateSentinelConfig,
   updateTelegramConfig,
 } from '@/api/endpoints';
+import { getDemoAccessCode } from '@/api/client';
 import {
   kesslerQueryKeys,
   useSentinelAlertsQuery,
@@ -48,6 +51,7 @@ import type {
   SentinelEncounterSummary,
   SentinelFrequencyPreset,
   SentinelManualManeuverResponse,
+  WatchlistItemResponse,
 } from '@/types/api';
 
 function Card({ className, children }: { className?: string; children: React.ReactNode }) {
@@ -153,17 +157,74 @@ function isProviderCooldownNotice(message: string | null | undefined): boolean {
   );
 }
 
+const VISITOR_WATCHLIST_KEY = 'kessler_visitor_sentinel_watchlist_v1';
+const VISITOR_PRESET_SECONDS: Record<SentinelFrequencyPreset, number> = {
+  '1m': 60,
+  '5m': 300,
+  '15m': 900,
+  '30m': 1800,
+  custom: 120,
+};
+
 export function SentinelView({ satellites }: SentinelViewProps) {
   const queryClient = useQueryClient();
   const statusQ = useSentinelStatusQuery(true);
   const watchlistQ = useSentinelWatchlistQuery(true);
-  const telegramQ = useSentinelTelegramQuery(true);
-  const alertsQ = useSentinelAlertsQuery(true);
 
   const status = statusQ.data;
-  const watchlist = watchlistQ.data;
+  const isPublicVisitor = Boolean(status?.public_access_mode && !getDemoAccessCode());
+  const telegramQ = useSentinelTelegramQuery(Boolean(status && !isPublicVisitor));
+  const alertsQ = useSentinelAlertsQuery(Boolean(status && !isPublicVisitor));
+
+  const serverWatchlist = watchlistQ.data;
   const telegram = telegramQ.data;
   const alerts = alertsQ.data ?? [];
+
+  // Isolated per-tab visitor monitoring state (never mutates shared server Sentinel state)
+  const [visitorWatchlist, setVisitorWatchlist] = useState<WatchlistItemResponse[] | null>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(VISITOR_WATCHLIST_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as WatchlistItemResponse[];
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+  const [visitorMonitoring, setVisitorMonitoring] = useState(false);
+  const [visitorEncounters, setVisitorEncounters] = useState<SentinelEncounterSummary[]>([]);
+  const [visitorLastScanAt, setVisitorLastScanAt] = useState<string | null>(null);
+  const [visitorLastScanComplete, setVisitorLastScanComplete] = useState(false);
+  const [visitorNextScanAt, setVisitorNextScanAt] = useState<string | null>(null);
+  const [visitorIntervalSec, setVisitorIntervalSec] = useState<number>(300);
+  const [visitorConfigNote, setVisitorConfigNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isPublicVisitor || visitorWatchlist !== null || !serverWatchlist) return;
+    setVisitorWatchlist(serverWatchlist.items);
+  }, [isPublicVisitor, visitorWatchlist, serverWatchlist]);
+
+  useEffect(() => {
+    if (!isPublicVisitor || visitorWatchlist === null) return;
+    try {
+      window.sessionStorage.setItem(VISITOR_WATCHLIST_KEY, JSON.stringify(visitorWatchlist));
+    } catch {
+      // ignore storage errors
+    }
+  }, [isPublicVisitor, visitorWatchlist]);
+
+  const effectiveWatchlistItems = useMemo(
+    () => (isPublicVisitor ? (visitorWatchlist ?? serverWatchlist?.items ?? []) : (serverWatchlist?.items ?? [])),
+    [isPublicVisitor, visitorWatchlist, serverWatchlist],
+  );
+  const maxWatchlistSatellites = serverWatchlist?.max_satellites ?? 5;
+  const watchlist = serverWatchlist
+    ? { ...serverWatchlist, items: effectiveWatchlistItems, count: effectiveWatchlistItems.length }
+    : isPublicVisitor
+      ? { items: effectiveWatchlistItems, count: effectiveWatchlistItems.length, max_satellites: maxWatchlistSatellites }
+      : undefined;
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -174,14 +235,18 @@ export function SentinelView({ satellites }: SentinelViewProps) {
   const [customSeconds, setCustomSeconds] = useState('120');
   const [horizonHours, setHorizonHours] = useState<number>(24);
 
+  const visitorConfigInitRef = useRef(false);
   useEffect(() => {
     if (!status) return;
+    if (isPublicVisitor && visitorConfigInitRef.current) return;
+    visitorConfigInitRef.current = true;
     setPreset(status.frequency_preset);
     if (status.frequency_preset === 'custom') {
       setCustomSeconds(String(status.scan_interval_seconds));
     }
-    setHorizonHours(status.horizon_hours);
-  }, [status?.frequency_preset, status?.scan_interval_seconds, status?.horizon_hours]);
+    setHorizonHours(isPublicVisitor ? Math.min(status.horizon_hours, 24) : status.horizon_hours);
+    setVisitorIntervalSec(Math.max(60, status.scan_interval_seconds));
+  }, [status?.frequency_preset, status?.scan_interval_seconds, status?.horizon_hours, isPublicVisitor]);
 
   // Telegram modal state
   const telegramDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -275,10 +340,118 @@ export function SentinelView({ satellites }: SentinelViewProps) {
     }
   };
 
+  const runVisitorScan = async () => {
+    const items = effectiveWatchlistItems;
+    if (items.length === 0) {
+      setActionError('Add at least one satellite to your session watchlist before scanning.');
+      return;
+    }
+    setBusyAction('scan');
+    setActionError(null);
+    setVisitorConfigNote(null);
+    try {
+      const effectiveHorizon = Math.min(horizonHours, 24);
+      const collected: SentinelEncounterSummary[] = [];
+      const seenKeys = new Set<string>();
+      let allComplete = true;
+      for (const item of items) {
+        const scr = await fetchCollisionScreen({
+          mode: 'single_vs_all',
+          targetNoradId: item.norad_cat_id,
+          horizonHours: effectiveHorizon,
+          coarseStepSeconds: 60,
+          thresholdKm: 15,
+          limit: 25,
+        });
+        if (scr.summary.completeness !== 'complete') {
+          allComplete = false;
+        }
+        const evIds = scr.events.map((e) => e.event_id);
+        const riskMap = new Map<string, { score: number; level: 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL' }>();
+        if (evIds.length > 0) {
+          try {
+            const batch = await assessConjunctionRisk({ conjunctionEventIds: evIds });
+            for (const r of batch.assessments) {
+              riskMap.set(r.event_id, {
+                score: r.risk_score,
+                level: r.risk_classification,
+              });
+            }
+          } catch {
+            // Fall back to separation-only display if risk batch fails
+          }
+        }
+        for (const ev of scr.events) {
+          const isA = ev.object_a.norad_cat_id === item.norad_cat_id;
+          const prim = isA ? ev.object_a : ev.object_b;
+          const sec = isA ? ev.object_b : ev.object_a;
+          const dedupKey = `${Math.min(prim.norad_cat_id, sec.norad_cat_id)}-${Math.max(prim.norad_cat_id, sec.norad_cat_id)}-${ev.tca_utc.slice(0, 16)}`;
+          if (seenKeys.has(dedupKey)) continue;
+          seenKeys.add(dedupKey);
+          const risk = riskMap.get(ev.event_id);
+          collected.push({
+            event_id: ev.event_id,
+            dataset_id: ev.dataset_id,
+            primary_norad_id: prim.norad_cat_id,
+            primary_name: prim.object_name,
+            secondary_norad_id: sec.norad_cat_id,
+            secondary_name: sec.object_name,
+            tca_utc: ev.tca_utc,
+            time_remaining_seconds: ev.time_until_tca_seconds,
+            miss_distance_km: ev.minimum_separation_km,
+            relative_velocity_km_s: ev.relative_speed_km_s,
+            risk_level: risk?.level ?? 'LOW',
+            risk_score: risk?.score ?? 0,
+            is_archived_demo: false,
+          });
+        }
+      }
+      collected.sort((a, b) => a.miss_distance_km - b.miss_distance_km);
+      setVisitorEncounters(collected);
+      setVisitorLastScanAt(new Date().toISOString());
+      setVisitorLastScanComplete(allComplete);
+      if (horizonHours > 24) {
+        setVisitorConfigNote('Public visitor scans are capped at 24 hours per scan to protect shared compute resources.');
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Visitor scan failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!isPublicVisitor || !visitorMonitoring) {
+      setVisitorNextScanAt(null);
+      return;
+    }
+    const intervalMs = Math.max(60, visitorIntervalSec) * 1000;
+    setVisitorNextScanAt(new Date(Date.now() + intervalMs).toISOString());
+    const id = window.setInterval(() => {
+      setVisitorNextScanAt(new Date(Date.now() + intervalMs).toISOString());
+      void runVisitorScan();
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [isPublicVisitor, visitorMonitoring, visitorIntervalSec, effectiveWatchlistItems, horizonHours]);
+
   const handleApplyConfig = (nextPreset: SentinelFrequencyPreset, nextCustom: string, nextHorizon: number) => {
     const parsedCustom = Number(nextCustom);
     if (nextPreset === 'custom' && (!Number.isFinite(parsedCustom) || parsedCustom < 1 || parsedCustom > 86400)) {
       setActionError('Enter an interval from 1 to 86,400 seconds.');
+      return;
+    }
+    if (isPublicVisitor) {
+      setActionError(null);
+      const nextSec = nextPreset === 'custom' ? Math.max(60, parsedCustom) : VISITOR_PRESET_SECONDS[nextPreset];
+      setPreset(nextPreset);
+      if (nextPreset === 'custom') setCustomSeconds(String(nextSec));
+      setHorizonHours(nextHorizon);
+      setVisitorIntervalSec(nextSec);
+      setVisitorConfigNote(
+        nextHorizon > 24
+          ? `Saved to your isolated browser session (${nextSec}s interval; public scans cap horizon at 24 h).`
+          : `Saved to your isolated browser session (${nextSec}s interval, ${nextHorizon} h horizon).`,
+      );
       return;
     }
     void runAction('config', () =>
@@ -326,11 +499,19 @@ export function SentinelView({ satellites }: SentinelViewProps) {
     }
   };
 
-  const scanning = busyAction === 'scan' || status?.worker_state === 'scanning';
+  const effectiveMonitoringEnabled = isPublicVisitor ? visitorMonitoring : Boolean(status?.monitoring_enabled);
+  const effectiveEncounters = isPublicVisitor ? visitorEncounters : (status?.encounters ?? []);
+  const effectiveLastScanAt = isPublicVisitor ? visitorLastScanAt : (status?.last_successful_scan_at ?? null);
+  const effectiveAnyScanAt = isPublicVisitor ? visitorLastScanAt : (status?.last_scan_at ?? null);
+  const effectiveNextScanAt = isPublicVisitor ? visitorNextScanAt : (status?.next_scheduled_scan_at ?? null);
+  const effectiveMonitoredCount = isPublicVisitor ? effectiveWatchlistItems.length : (status?.monitored_satellite_count ?? 0);
+
+  const scanning = busyAction === 'scan' || (!isPublicVisitor && status?.worker_state === 'scanning');
   const phase = statusQ.isError ? 'Unavailable' : scanning ? 'Scanning'
-    : !status?.monitoring_enabled ? 'Stopped'
-    : status.worker_health !== 'healthy' ? status.worker_health
-    : !status.monitored_satellite_count ? 'Waiting for satellites'
+    : !effectiveMonitoringEnabled ? 'Stopped'
+    : isPublicVisitor ? (!effectiveMonitoredCount ? 'Waiting for satellites' : 'Active (visitor session)')
+    : status?.worker_health !== 'healthy' ? (status?.worker_health ?? 'stopped')
+    : !status?.monitored_satellite_count ? 'Waiting for satellites'
     : status.next_scheduled_scan_at ? 'Waiting for next scan' : status.worker_state;
   const isDisabledError =
     statusQ.error instanceof Error && statusQ.error.message.includes('SENTINEL_ENABLED=0');
@@ -379,12 +560,19 @@ export function SentinelView({ satellites }: SentinelViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {status?.monitoring_enabled ? (
+          {effectiveMonitoringEnabled ? (
             <Button
               variant="danger"
               size="sm"
               disabled={busyAction !== null}
-              onClick={() => void runAction('stop', stopSentinelMonitoring)}
+              onClick={() => {
+                if (isPublicVisitor) {
+                  setVisitorMonitoring(false);
+                  setVisitorConfigNote('Visitor monitoring session stopped.');
+                  return;
+                }
+                void runAction('stop', stopSentinelMonitoring);
+              }}
             >
               <Square className="h-4 w-4" />
               Stop Monitoring
@@ -393,8 +581,17 @@ export function SentinelView({ satellites }: SentinelViewProps) {
             <Button
               variant="primary"
               size="sm"
-              disabled={busyAction !== null || !status || statusQ.isError}
-              onClick={() => void runAction('start', startSentinelMonitoring)}
+              disabled={busyAction !== null || !status || statusQ.isError || (isPublicVisitor && effectiveMonitoredCount === 0)}
+              onClick={() => {
+                if (isPublicVisitor) {
+                  setVisitorMonitoring(true);
+                  if (!visitorLastScanAt) {
+                    void runVisitorScan();
+                  }
+                  return;
+                }
+                void runAction('start', startSentinelMonitoring);
+              }}
             >
               <Play className="h-4 w-4" />
               Start Monitoring
@@ -403,14 +600,35 @@ export function SentinelView({ satellites }: SentinelViewProps) {
           <Button
             variant="default"
             size="sm"
-            disabled={busyAction !== null || scanning || !status?.monitored_satellite_count}
-            onClick={() => void runAction('scan', triggerSentinelScanNow)}
+            disabled={busyAction !== null || scanning || !effectiveMonitoredCount}
+            onClick={() => {
+              if (isPublicVisitor) {
+                void runVisitorScan();
+                return;
+              }
+              void runAction('scan', triggerSentinelScanNow);
+            }}
           >
             <RefreshCw className={`h-4 w-4 ${scanning ? 'animate-spin' : ''}`} />
             {scanning ? 'Scanning...' : 'Scan Now'}
           </Button>
         </div>
       </div>
+
+      {isPublicVisitor ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0B7A5C]/25 bg-[#ECFDF5]/70 px-4 py-2.5 text-xs text-[#0B1220]"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="mint">Public Visitor Session (Isolated)</Badge>
+            <span className="text-[#3B4558]">
+              Your watchlist, frequency, horizon, and manual/periodic scans run independently in this browser tab using live Kessler SGP4 screening and never modify administrator settings or send Telegram alerts.
+            </span>
+          </div>
+          {visitorConfigNote ? <span className="font-medium text-[#0B7A5C]">{visitorConfigNote}</span> : null}
+        </div>
+      ) : null}
 
       {/* Overview KPI Strip */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
@@ -429,33 +647,33 @@ export function SentinelView({ satellites }: SentinelViewProps) {
         <Card className="p-3.5">
           <div className="text-xs font-medium text-[#3B4558]">Encounters</div>
           <div className="mt-1 font-mono text-base font-semibold tabular-nums text-[#0B1220]">
-            {status?.encounters.length ?? 0}
+            {effectiveEncounters.length}
           </div>
         </Card>
         <Card className="p-3.5">
           <div className="text-xs font-medium text-[#3B4558]">Last successful scan</div>
           <div className="mt-1 font-mono text-xs font-medium text-[#0B1220]">
-            {status?.last_successful_scan_at ? formatUtcTimestamp(status.last_successful_scan_at) : 'None yet'}
+            {effectiveLastScanAt ? formatUtcTimestamp(effectiveLastScanAt) : 'None yet'}
           </div>
         </Card>
         <Card className="p-3.5">
           <div className="text-xs font-medium text-[#3B4558]">Next Scan</div>
           <div className="mt-1">
             <NextScanCountdown
-              nextScheduledIso={status?.next_scheduled_scan_at}
-              monitoringEnabled={Boolean(status?.monitoring_enabled)}
+              nextScheduledIso={effectiveNextScanAt}
+              monitoringEnabled={effectiveMonitoringEnabled}
             />
           </div>
         </Card>
         <Card className="p-3.5">
           <div className="text-xs font-medium text-[#3B4558]">Worker Health</div>
           <div className="mt-1 flex items-center gap-1.5 text-sm font-semibold capitalize text-[#0B1220]">
-            {status?.worker_health === 'healthy' ? (
+            {(isPublicVisitor ? visitorMonitoring : status?.worker_health === 'healthy') ? (
               <CheckCircle2 className="h-4 w-4 text-[#0B7A5C]" />
             ) : (
               <Activity className="h-4 w-4 text-[#946200]" />
             )}
-            {status?.worker_health ?? 'stopped'}
+            {isPublicVisitor ? (visitorMonitoring ? 'session active' : 'standby') : (status?.worker_health ?? 'stopped')}
           </div>
         </Card>
       </div>
@@ -611,11 +829,16 @@ export function SentinelView({ satellites }: SentinelViewProps) {
               variant="default"
               size="sm"
               className="min-h-9 px-3 text-xs"
-              disabled={busyAction !== null}
+              disabled={busyAction !== null || isPublicVisitor}
+              title={
+                isPublicVisitor
+                  ? 'Shared catalog refresh is managed automatically by the server and restricted to administrators.'
+                  : 'Check if a CelesTrak refresh is eligible'
+              }
               onClick={() => void runAction('refresh', () => triggerSentinelCatalogRefresh(false))}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'refresh' ? 'animate-spin' : ''}`} />
-              Check Refresh
+              {isPublicVisitor ? 'Refresh (Admin)' : 'Check Refresh'}
             </Button>
           </div>
         </div>
@@ -649,8 +872,19 @@ export function SentinelView({ satellites }: SentinelViewProps) {
           {missingId && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#F3F5F9] p-2 text-xs">
               <span>Object not in local catalog</span>
-              <Button size="sm" disabled={atCapacity || busyAction !== null} onClick={() => void changeImport(Number(input))}>
-                {busyAction === 'import' ? 'Importing...' : atCapacity ? 'Import capacity reached' : 'Import from CelesTrak'}
+              <Button
+                size="sm"
+                disabled={isPublicVisitor || atCapacity || busyAction !== null}
+                title={isPublicVisitor ? 'Shared catalog imports are restricted to administrators.' : undefined}
+                onClick={() => void changeImport(Number(input))}
+              >
+                {isPublicVisitor
+                  ? 'Import (Admin Only)'
+                  : busyAction === 'import'
+                    ? 'Importing...'
+                    : atCapacity
+                      ? 'Import capacity reached'
+                      : 'Import from CelesTrak'}
               </Button>
             </div>
           )}
@@ -676,7 +910,7 @@ export function SentinelView({ satellites }: SentinelViewProps) {
                         <span className="font-mono text-[#3B4558]">#{sat.norad_cat_id}</span>
                         <div>{sat.imported ? 'Imported | ' : ''}{sat.object_type ?? sat.category} | {sat.freshness}</div>
                       </div>
-                      {sat.imported && <Button size="sm" variant="ghost" disabled={already || busyAction !== null}
+                      {sat.imported && !isPublicVisitor && <Button size="sm" variant="ghost" disabled={already || busyAction !== null}
                         onClick={() => void changeImport(sat.norad_cat_id, true)}>Remove import</Button>}
                       <Button
                         size="sm"
@@ -684,6 +918,32 @@ export function SentinelView({ satellites }: SentinelViewProps) {
                         className="min-h-7 px-2.5 text-xs"
                         disabled={!canMonitor || already || full || busyAction !== null}
                         onClick={() => {
+                          if (isPublicVisitor) {
+                            setActionError(null);
+                            setVisitorWatchlist((prev) => {
+                              const base = prev ?? serverWatchlist?.items ?? [];
+                              if (base.some((i) => i.norad_cat_id === sat.norad_cat_id) || base.length >= maxWatchlistSatellites) {
+                                return base;
+                              }
+                              return [
+                                ...base,
+                                {
+                                  norad_cat_id: sat.norad_cat_id,
+                                  object_name: sat.object_name,
+                                  category: sat.category,
+                                  added_at: new Date().toISOString(),
+                                  in_catalog: true,
+                                  orbital_epoch: sat.epoch ?? null,
+                                  data_freshness: sat.freshness,
+                                  monitoring_status: sat.freshness === 'fresh' ? 'ready' : 'stale_orbital_data',
+                                  status_detail: null,
+                                },
+                              ];
+                            });
+                            setVisitorConfigNote(`Added ${sat.object_name} (#${sat.norad_cat_id}) to your session watchlist.`);
+                            setSearchQuery('');
+                            return;
+                          }
                           void runAction(`add-${sat.norad_cat_id}`, () => addSentinelWatchlist(sat.norad_cat_id));
                           setSearchQuery('');
                         }}
@@ -726,7 +986,17 @@ export function SentinelView({ satellites }: SentinelViewProps) {
                     aria-label={`Remove ${item.object_name}`}
                     className="min-h-8 px-2 text-[#A8163D] hover:bg-[#FFF1F4]"
                     disabled={busyAction !== null}
-                    onClick={() => void runAction(`rm-${item.norad_cat_id}`, () => removeSentinelWatchlist(item.norad_cat_id))}
+                    onClick={() => {
+                      if (isPublicVisitor) {
+                        setActionError(null);
+                        setVisitorWatchlist((prev) =>
+                          (prev ?? serverWatchlist?.items ?? []).filter((i) => i.norad_cat_id !== item.norad_cat_id),
+                        );
+                        setVisitorConfigNote(`Removed ${item.object_name} from your session watchlist.`);
+                        return;
+                      }
+                      void runAction(`rm-${item.norad_cat_id}`, () => removeSentinelWatchlist(item.norad_cat_id));
+                    }}
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
@@ -747,27 +1017,27 @@ export function SentinelView({ satellites }: SentinelViewProps) {
               title={status?.screening_coverage_note}
               className="cursor-help text-xs text-[#3B4558] underline decoration-dotted underline-offset-2"
             >
-              {status?.monitored_satellite_count ?? 0} monitored / {status?.screened_object_count ?? 0} in screening catalog
+              {effectiveMonitoredCount} monitored / {status?.screened_object_count ?? 0} in screening catalog
             </span>
           </div>
 
           <p className="mb-2 text-xs text-[#3B4558]">The risk score is a heuristic. It does not measure collision probability.</p>
           {status?.catalog_refresh.data_freshness === 'stale' &&
             <p role="alert" className="text-xs text-[#A8163D]">Stale orbital data. Predictions may be incomplete.</p>}
-          {statusQ.isError || scanning || status?.worker_state === 'failed' ? (
+          {statusQ.isError || scanning || (!isPublicVisitor && status?.worker_state === 'failed') ? (
             <p role="status" className="p-3 text-xs">{statusQ.isError ? 'Current results unavailable.'
               : scanning ? 'Screening in progress...' : 'Scan failed. Coverage unknown.'}</p>
-          ) : !status?.last_scan_at ? (
+          ) : !effectiveAnyScanAt ? (
             <div className="rounded-xl border border-dashed border-[#0B1220]/20 p-6 text-center text-xs text-[#3B4558]">
               No Sentinel scan executed yet. Add satellites to the watchlist and click <strong>Scan Now</strong> or <strong>Start Monitoring</strong>.
             </div>
-          ) : status.encounters.length === 0 && (!status.last_scan_complete || status.worker_health !== 'healthy' || status.last_error || !status.monitored_satellite_count || status.catalog_refresh.data_freshness === 'stale') ? (
+          ) : effectiveEncounters.length === 0 && (!isPublicVisitor && (!status?.last_scan_complete || status?.worker_health !== 'healthy' || status?.last_error || !status?.monitored_satellite_count || status?.catalog_refresh.data_freshness === 'stale')) ? (
             <div role="status" className="rounded-xl bg-[#FFF7E0] p-4 text-xs">
-              {status.last_error || 'No complete current scan available. Check monitoring status and data freshness.'}
+              {status?.last_error || 'No complete current scan available. Check monitoring status and data freshness.'}
             </div>
-          ) : status.encounters.length === 0 ? (
+          ) : effectiveEncounters.length === 0 ? (
             <div className="rounded-xl border border-[#0B7A5C]/25 bg-[#ECFDF5]/60 p-6 text-center text-xs text-[#0B7A5C]">
-              Scan completed ({formatUtcTimestamp(status.last_scan_at)}). No upcoming conjunctions detected within the screening threshold at that scan.
+              Scan completed ({formatUtcTimestamp(effectiveAnyScanAt)}){isPublicVisitor && !visitorLastScanComplete ? ' (partial coverage)' : ''}. No upcoming conjunctions detected within the screening threshold at that scan.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -783,7 +1053,7 @@ export function SentinelView({ satellites }: SentinelViewProps) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#0B1220]/10">
-                  {status.encounters.map((enc) => (
+                  {effectiveEncounters.map((enc) => (
                     <tr key={enc.event_id} className="hover:bg-[#F3F5F9]/60">
                       <td className="py-2.5 pr-3">
                         <div className="font-medium text-[#0B1220]">
@@ -834,10 +1104,14 @@ export function SentinelView({ satellites }: SentinelViewProps) {
           <div className="flex items-center gap-2.5">
             <Bell className="h-4 w-4 text-[#0B1220]" />
             <h2 className="text-sm font-semibold text-[#0B1220]">Telegram Early-Warning Alerts</h2>
-            <Badge tone={telegram?.configured ? (telegram.verified ? 'mint' : 'amber') : 'neutral'}>
-              {telegram?.configured ? (telegram.verified ? 'Verified' : 'Configured') : 'Not Configured'}
+            <Badge tone={isPublicVisitor ? 'neutral' : telegram?.configured ? (telegram.verified ? 'mint' : 'amber') : 'neutral'}>
+              {isPublicVisitor
+                ? 'Admin Protected'
+                : telegram?.configured
+                  ? (telegram.verified ? 'Verified' : 'Configured')
+                  : 'Not Configured'}
             </Badge>
-            {telegram?.verified ? (
+            {!isPublicVisitor && telegram?.verified ? (
               <span className="font-mono text-xs text-[#3B4558]">
                 Chat {telegram.chat_id} | Automatic alerts {telegram.enabled ? 'on' : 'off'}
               </span>
@@ -849,7 +1123,8 @@ export function SentinelView({ satellites }: SentinelViewProps) {
               variant="default"
               size="sm"
               className="min-h-9 px-3 text-xs"
-              disabled={!telegram?.configured || busyAction !== null}
+              disabled={isPublicVisitor || !telegram?.configured || busyAction !== null}
+              title={isPublicVisitor ? 'Real Telegram notifications are restricted to administrators.' : undefined}
               onClick={() => void runAction('tg-test', async () => {
                 setTgMessage('Waiting for Telegram...');
                 try {
@@ -868,6 +1143,8 @@ export function SentinelView({ satellites }: SentinelViewProps) {
               variant="default"
               size="sm"
               className="min-h-9 px-3 text-xs"
+              disabled={isPublicVisitor || busyAction !== null}
+              title={isPublicVisitor ? 'Telegram configuration is restricted to administrators.' : undefined}
               onClick={() => {
                 setTgMessage(null);
                 setTgEnabled(Boolean(telegram?.enabled));
@@ -881,10 +1158,16 @@ export function SentinelView({ satellites }: SentinelViewProps) {
         </div>
 
         {tgMessage && <p role="status" className="mt-2 text-xs">{tgMessage}</p>}
-        {!telegram?.verified && <p className="mt-2 text-xs">
-          {telegramQ.isError ? 'Telegram settings unavailable. Check backend access code and sign in.'
-            : 'Pair a private chat from the backend with python -m app.services.telegram_service.'}
-        </p>}
+        {isPublicVisitor ? (
+          <p className="mt-2 text-xs text-[#3B4558]">
+            Telegram credentials, notification configuration, and real alert delivery are restricted to server administrators in public access mode.
+          </p>
+        ) : !telegram?.verified ? (
+          <p className="mt-2 text-xs">
+            {telegramQ.isError ? 'Telegram settings unavailable. Check backend access code and sign in.'
+              : 'Pair a private chat from the backend with python -m app.services.telegram_service.'}
+          </p>
+        ) : null}
         {alerts.length > 0 ? (
           <div className="mt-3 divide-y divide-[#0B1220]/10 border-t border-[#0B1220]/10 pt-2">
             {alerts.slice(0, 6).map((al) => (
