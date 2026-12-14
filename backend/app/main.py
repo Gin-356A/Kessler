@@ -214,16 +214,51 @@ class PublicTunnelSecurityMiddleware:
                 bucket.append(now)
 
         # 3. Optional shared demo access code for public API routes
+        # When KESSLER_PUBLIC_ACCESS_MODE=1 (and KESSLER_REQUIRE_AUTH=0), public dashboard
+        # and analysis endpoints are open without credentials while sensitive administrative
+        # and shared-state-mutating endpoints remain strictly protected.
         demo_code = app_config.KESSLER_DEMO_ACCESS_CODE
         if demo_code and method != "OPTIONS" and path.startswith("/api/"):
-            supplied = (raw_headers.get("x-kessler-demo-code") or "").strip()
-            if not supplied or not supplied.isascii() or not hmac.compare_digest(supplied, demo_code):
-                resp = JSONResponse(
-                    status_code=401,
-                    content={"detail": "Valid X-Kessler-Demo-Code header is required."},
+            public_mode = bool(app_config.KESSLER_PUBLIC_ACCESS_MODE and not app_config.KESSLER_REQUIRE_AUTH)
+            require_code = True
+            if public_mode:
+                is_admin_route = (
+                    path.startswith("/api/sentinel/telegram")
+                    or path.startswith("/api/sentinel/alerts")
+                    or path.startswith("/api/sentinel/imports")
+                    or (
+                        method != "GET"
+                        and (
+                            path in {
+                                "/api/sentinel/start",
+                                "/api/sentinel/stop",
+                                "/api/sentinel/scan-now",
+                                "/api/sentinel/config",
+                                "/api/sentinel/catalog/refresh",
+                                "/api/sentinel/watchlist",
+                                "/api/compute/mode",
+                                "/api/compute/probe",
+                            }
+                            or path.startswith("/api/sentinel/watchlist/")
+                            or path.startswith("/api/sentinel/internal-alerts/")
+                        )
+                    )
                 )
-                await resp(scope, receive, send)
-                return
+                require_code = is_admin_route
+            if require_code:
+                supplied = (raw_headers.get("x-kessler-demo-code") or "").strip()
+                if not supplied or not supplied.isascii() or not hmac.compare_digest(supplied, demo_code):
+                    detail = (
+                        "Administrator access code is required for this operation."
+                        if public_mode
+                        else "Valid X-Kessler-Demo-Code header is required."
+                    )
+                    resp = JSONResponse(
+                        status_code=401,
+                        content={"detail": detail},
+                    )
+                    await resp(scope, receive, send)
+                    return
 
         # 4. Incremental streaming body size guard (no unbounded request.body() buffering)
         if method not in {"POST", "PUT", "PATCH"}:

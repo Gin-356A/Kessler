@@ -160,12 +160,12 @@ export async function apiFetchJson<T>(
     }
 
     if (!res.ok) {
-      if (res.status === 401) {
-        notifyDemoAuthRequired();
-      }
       const retryRaw = res.headers.get('Retry-After');
       const retryParsed = retryRaw ? Number.parseInt(retryRaw, 10) : NaN;
       const detail = extractErrorDetail(parsed, `HTTP ${res.status} from ${path}`);
+      if (res.status === 401 && !/administrator access code/i.test(detail)) {
+        notifyDemoAuthRequired();
+      }
       throw new KesslerApiError({
         message: detail,
         status: res.status,

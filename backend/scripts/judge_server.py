@@ -21,8 +21,11 @@ sock = socket.socket()
 sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
 sock.bind(("127.0.0.1", 8000))
 local = "http://127.0.0.1:4173"
+require_auth = os.environ.get("KESSLER_REQUIRE_AUTH", "0") == "1"
 os.environ.update(
-    KESSLER_REQUIRE_AUTH="1", KESSLER_DISABLE_DOCS="1",
+    KESSLER_REQUIRE_AUTH="1" if require_auth else "0",
+    KESSLER_PUBLIC_ACCESS_MODE="0" if require_auth else "1",
+    KESSLER_DISABLE_DOCS="1",
     KESSLER_DISABLE_FORCE_REFRESH="1", KESSLER_SKIP_PRELOAD="0",
     KESSLER_PUBLIC_RATE_LIMIT_PER_MINUTE="180", KESSLER_MAX_REQUEST_BODY_BYTES="1048576",
     KESSLER_OFFLINE_MODE=str(int(mode != "live")),

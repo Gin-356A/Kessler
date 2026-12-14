@@ -323,3 +323,39 @@ def test_invalid_codes_use_rate_budget(monkeypatch):
     path = "/api/collisions/capabilities"
     assert client.get(path, headers={"X-Kessler-Demo-Code": b"\xff"}).status_code == 401
     assert client.get(path).status_code == 429
+
+
+def test_public_access_mode_opens_dashboard_and_protects_admin_routes(monkeypatch):
+    app_main._reset_rate_limiter_for_testing()
+    monkeypatch.setattr(app_config, "KESSLER_DEMO_ACCESS_CODE", "admin-secret-2026")
+    monkeypatch.setattr(app_config, "KESSLER_REQUIRE_AUTH", False)
+    monkeypatch.setattr(app_config, "KESSLER_PUBLIC_ACCESS_MODE", True)
+    monkeypatch.setattr(app_config, "KESSLER_PUBLIC_RATE_LIMIT_PER_MINUTE", 60)
+    client = TestClient(app_main.app)
+
+    # Public endpoints succeed without credentials AND ignore stale/invalid tokens
+    assert client.get("/api/collisions/capabilities").status_code == 200
+    assert client.get(
+        "/api/collisions/capabilities",
+        headers={"X-Kessler-Demo-Code": "stale-expired-token-123"},
+    ).status_code == 200
+    assert client.get("/api/sentinel/status").status_code == 200
+
+    # Admin/sensitive endpoints strictly require the admin code (401 with admin detail)
+    for method, route in [
+        ("GET", "/api/sentinel/telegram"),
+        ("POST", "/api/sentinel/telegram/test"),
+        ("POST", "/api/sentinel/start"),
+        ("POST", "/api/sentinel/stop"),
+        ("POST", "/api/sentinel/config"),
+        ("POST", "/api/sentinel/watchlist"),
+        ("POST", "/api/sentinel/imports/25544"),
+        ("POST", "/api/compute/mode"),
+    ]:
+        r = client.request(method, route)
+        assert r.status_code == 401, f"{method} {route} returned {r.status_code}"
+        assert "Administrator access code" in r.json().get("detail", "")
+
+    # Admin route succeeds when valid code is supplied
+    r_ok = client.get("/api/sentinel/telegram", headers={"X-Kessler-Demo-Code": "admin-secret-2026"})
+    assert r_ok.status_code == 200
