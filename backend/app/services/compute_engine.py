@@ -17,6 +17,7 @@ from app.services import compute_metrics as metrics
 from app.services.compute_cuda import accelerator, Interrupted, Unavailable, Reach
 
 LARGE_SCREEN = 1_000_000_000
+SMALL_SCREEN_MAX_PAIRS = 5_000
 MODES = ("auto", "cpu", "gpu", "hybrid")
 _preferences = Path(config.KESSLER_CACHE_DB_PATH).parent / "compute-mode.json"
 _gate = threading.Condition()
@@ -35,7 +36,8 @@ _profiles = OrderedDict()
 def screen_memory(objects, pairs, times, free, limit):
     """MiB for resident buffers plus a CPU-replayable propagation window."""
     large = pairs * (times - 1) > LARGE_SCREEN
-    headroom = config.COLLISION_RAM_HEADROOM_MB if large else 512
+    small = (not large) and pairs <= SMALL_SCREEN_MAX_PAIRS
+    headroom = config.COLLISION_RAM_HEADROOM_MB if large else (256 if small else 512)
     fixed = 12 + math.ceil((pairs * 48 + objects * 1024) / metrics.MIB)
     if large:
         fixed += math.ceil((config.COLLISION_MAX_CANDIDATE_INTERVALS * 160
@@ -316,7 +318,14 @@ def coordinated(kind, overload):
                                 job.reason = "Insufficient host RAM for CUDA initialization"
                         job.workspace_mib = workspace
                         reserve = fixed + workspace
-                    if available is not None and available < 512 + reserve:
+                    small_screen = (
+                        signature is not None
+                        and "pairs" in params
+                        and not job.heavy
+                        and len(params["pairs"]) <= SMALL_SCREEN_MAX_PAIRS
+                    )
+                    min_headroom = 256 if small_screen else 512
+                    if available is not None and available < min_headroom + reserve:
                         raise overload("Insufficient available host RAM for calculation.")
                     if init and not job.disabled:
                         floor = config.COLLISION_RAM_HEADROOM_MB if job.heavy else 512

@@ -264,3 +264,17 @@ def test_older_completion_cannot_replace_newer_status(monkeypatch):
     with cs._cache_lock:
         cs._publish_latest(SimpleNamespace(compute={"sequence":1}), "old", None)
     assert cs._latest_completed_summary.compute["sequence"] == 2
+
+
+def test_screen_memory_proportional_headroom_for_single_vs_all():
+    from app.services import compute_engine as ce
+
+    # Small Single-vs-All (2,001 pairs, 24h @ 60s) uses 256 MiB headroom and succeeds at 350 MiB free
+    fixed, workspace = ce.screen_memory(objects=2002, pairs=2001, times=1441, free=350, limit=256)
+    assert fixed > 0 and workspace > 0
+    # Still rejects genuinely low host RAM below 256 MiB headroom
+    with pytest.raises(ValueError, match="Insufficient host RAM"):
+        ce.screen_memory(objects=2002, pairs=2001, times=1441, free=200, limit=256)
+    # Multi-pair (>5,000 pairs) still enforces the 512 MiB headroom floor
+    with pytest.raises(ValueError, match="Insufficient host RAM"):
+        ce.screen_memory(objects=2002, pairs=50_000, times=1441, free=450, limit=256)
